@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { nameOf } from '../lib/fields'
 import { formatTaka } from '../lib/money'
-import { db, errorText } from '../lib/supabase'
+import { cancelEntry } from '../lib/save'
+import { errorText, fetchLatest } from '../lib/supabase'
 import type { LedgerRow, Master } from '../lib/types'
 
 const PAGE = 50
@@ -18,17 +20,7 @@ export default function Ledger({ master }: { master: Master }) {
     const run = ++latest.current
     setLoading(true)
     try {
-      const found: LedgerRow[] = []
-      // The API caps one response, so read older entries in further requests.
-      while (found.length < limit) {
-        let query = db().from('ledger').select('*').order('entry_no', { ascending: false }).limit(limit - found.length)
-        if (sectionId) query = query.eq('section_id', sectionId)
-        if (found.length) query = query.lt('entry_no', found[found.length - 1].entry_no)
-        const { data, error } = await query
-        if (error) throw error
-        if (!data.length) break
-        found.push(...(data as LedgerRow[]))
-      }
+      const found = await fetchLatest<LedgerRow>('ledger', limit, sectionId)
       if (run !== latest.current) return // a newer filter has taken over
       setRows(found)
       setError('')
@@ -44,15 +36,9 @@ export default function Ledger({ master }: { master: Master }) {
     void load()
   }, [load])
 
-  const name = (list: { id: string; name: string }[], id: string | null) => list.find((x) => x.id === id)?.name ?? ''
-
   async function cancel(row: LedgerRow) {
-    const reason = window.prompt(`Cancel entry #${row.entry_no} "${row.memo}"? Type the reason:`)?.trim()
-    if (!reason) return
     try {
-      const { error } = await db().rpc('reverse_entry', { p_entry_id: row.id, p_reason: reason })
-      if (error) throw error
-      await load()
+      if (await cancelEntry(row.id, `entry #${row.entry_no} "${row.memo}"`)) await load()
     } catch (e) {
       setError(errorText(e))
     }
@@ -84,12 +70,12 @@ export default function Ledger({ master }: { master: Master }) {
                     <strong>{row.memo}</strong>
                     {row.lines.map((l, i) => (
                       <div key={i}>
-                        {l.amount > 0 ? 'To' : 'From'} {name(master.accounts, l.account_id)}
-                        {l.person_id && ` — ${name(master.people, l.person_id)}`}
+                        {l.amount > 0 ? 'To' : 'From'} {nameOf(master.accounts, l.account_id)}
+                        {l.person_id && ` — ${nameOf(master.people, l.person_id)}`}
                       </div>
                     ))}
                     <small>
-                      {name(master.sections, row.section_id)} · by {row.created_by_name ?? 'unknown'}
+                      {nameOf(master.sections, row.section_id)} · by {row.created_by_name ?? 'unknown'}
                       {row.reversed_by_no !== null && ` · cancelled by #${row.reversed_by_no}`}
                       {row.reverses_no !== null && ` · cancels #${row.reverses_no}`}
                     </small>

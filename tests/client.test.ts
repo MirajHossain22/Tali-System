@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { buildLines, ENTRY_KINDS } from '../src/lib/entries'
+import { itemAmount, parseQuantity } from '../src/lib/bills'
 import { parseTaka, today } from '../src/lib/money'
 import type { Account } from '../src/lib/types'
 
@@ -17,6 +18,17 @@ describe('parseTaka', () => {
   it.each(['', '0', '-5', '1,5', '12,34', '1.005', '1e3', 'abc', '100000000000'])('refuses "%s"', (text) =>
     expect(parseTaka(text)).toBeNull(),
   )
+})
+
+describe('bill items', () => {
+  it.each([['1', 1000], ['2.5', 2500], ['0.125', 125]])('reads quantity %s', (text, n) => expect(parseQuantity(text)).toBe(n))
+  it.each(['', '0', '-1', '1.0001', '1,5', 'abc'])('refuses quantity "%s"', (text) => expect(parseQuantity(text)).toBeNull())
+
+  it('rounds half up, like the database', () => {
+    expect(itemAmount(2500, 3333)).toBe(8333) // 8332.5
+    expect(itemAmount(333, 1000)).toBe(333)
+    expect(itemAmount(999_999_999, 9_999_999)).toBe(9_999_998_990_000) // too big for plain number maths
+  })
 })
 
 describe('entries', () => {

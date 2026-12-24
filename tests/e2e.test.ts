@@ -4,7 +4,7 @@ import { execSync } from 'node:child_process'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildLines, ENTRY_KINDS, type EntryKind } from '../src/lib/entries'
 import { today } from '../src/lib/money'
-import type { Account, AccountBalance, LedgerRow, Person, PersonBalance, Section } from '../src/lib/types'
+import type { Account, AccountBalance, Bill, ExpenseDay, LedgerRow, Person, PersonBalance, Section } from '../src/lib/types'
 
 describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
   const run = Date.now()
@@ -128,6 +128,55 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
     expect(people.find((b) => b.person_id === partner.id && b.account_id === account('2100').id)?.credit).toBe(70_000)
   })
 
+  it('records a bill, pays it and keeps the supplier due in step', async () => {
+    const added = await accountant.from('people').insert({ name: `Supplier ${run}`, kinds: ['supplier'] }).select().single()
+    expect(added.error).toBeNull()
+    const supplier = added.data as Person
+    const args = {
+      p_request_id: crypto.randomUUID(),
+      p_bill_date: today(),
+      p_section_id: section.id,
+      p_supplier_id: supplier.id,
+      p_bill_ref: `INV-${run}`,
+      p_due_date: null,
+      p_items: [
+        { account_id: account('5000').id, description: 'Rice', quantity: '2.5', unit_price: 3333 },
+        { account_id: account('5100').id, description: 'Fan', quantity: '1', unit_price: 50_000 },
+      ],
+      p_paid: 8333,
+      p_money_account_id: account('1000').id,
+    }
+    const created = await accountant.rpc('create_bill', args)
+    expect(created.error).toBeNull()
+    expect((await accountant.rpc('create_bill', args)).data).toBe(created.data)
+
+    const open = async () => (await fetchAll<Bill>('bill_list', ['due_date', 'entry_no'], (q) => q.gt('remaining', 0)))
+      .find((b) => b.id === created.data)
+    expect(await open()).toMatchObject({ total: 58_333, paid: 8333, remaining: 50_000 })
+    expect((await open())!.items[0]).toMatchObject({ description: 'Rice', quantity: 2.5, amount: 8333 })
+
+    // Two people paying the same bill at the same moment: one wins, one is refused.
+    const pay = (client: SupabaseClient) => client.rpc('pay_bill', {
+      p_request_id: crypto.randomUUID(), p_bill_id: created.data, p_entry_date: today(),
+      p_money_account_id: account('1000').id, p_amount: 50_000,
+    })
+    const results = await Promise.all([pay(owner), pay(accountant)])
+    expect(results.filter((r) => r.error === null)).toHaveLength(1)
+    expect(results.find((r) => r.error)?.error?.message).toContain('more than what remains')
+    expect(await open()).toBeUndefined()
+
+    const due = (await fetchAll<PersonBalance>('person_balances', ['person_id', 'account_id']))
+      .find((b) => b.person_id === supplier.id)!
+    expect(due.credit - due.debit).toBe(0)
+  })
+
+  it('totals daily expenses', async () => {
+    const spend = await accountant.rpc('post_entry', entry('expense', '1000', '5200', 12_050))
+    expect(spend.error).toBeNull()
+    const days = await fetchAll<ExpenseDay>('office_expense_days', ['entry_date', 'section_id'], (q) => q.eq('section_id', section.id))
+    expect(days).toEqual([{ entry_date: today(), section_id: section.id, total: 12_050 }])
+  })
+
   it('refuses a future date with a database error code', async () => {
     const bad = { ...entry('investment', '3000', '1000', 100, partner.id), p_entry_date: '2999-01-01' }
     const result = await accountant.rpc('post_entry', bad)
@@ -152,7 +201,7 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
   it('gives nothing to outsiders', async () => {
     const visitor = createClient(url, anonKey)
     for (const client of [stranger, visitor]) {
-      for (const table of ['profiles', 'sections', 'people', 'accounts', 'journal_entries', 'ledger', 'account_balances', 'person_balances', 'audit_log']) {
+      for (const table of ['profiles', 'sections', 'people', 'accounts', 'journal_entries', 'ledger', 'account_balances', 'person_balances', 'audit_log', 'bills', 'bill_items', 'bill_payments', 'bill_list', 'office_expense_days']) {
         const { data } = await client.from(table).select('*').limit(1)
         expect(data ?? [], table).toEqual([])
       }

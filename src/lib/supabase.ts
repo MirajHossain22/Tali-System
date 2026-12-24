@@ -11,20 +11,38 @@ export const db = () => {
   return supabase
 }
 
+const select = (table: string) => db().from(table).select('*')
+type Query = ReturnType<typeof select>
+
 /**
  * The API returns a limited number of rows per request. Read every page so a
  * list or total is never silently cut off. `order` must identify rows uniquely.
  */
-export async function fetchAll<T>(table: string, order: string[]): Promise<T[]> {
+export async function fetchAll<T>(table: string, order: string[], filter = (q: Query) => q): Promise<T[]> {
   const rows: T[] = []
   for (;;) {
-    let query = db().from(table).select('*')
+    let query = filter(select(table))
     for (const column of order) query = query.order(column)
     const { data, error } = await query.range(rows.length, rows.length + 999)
     if (error) throw error
     if (data.length === 0) return rows
     rows.push(...(data as T[]))
   }
+}
+
+/** The newest `limit` rows of a view with entry_no and section_id. An empty sectionId means all sections. */
+export async function fetchLatest<T extends { entry_no: number }>(table: string, limit: number, sectionId: string): Promise<T[]> {
+  const rows: T[] = []
+  while (rows.length < limit) {
+    let query = select(table).order('entry_no', { ascending: false }).limit(limit - rows.length)
+    if (sectionId) query = query.eq('section_id', sectionId)
+    if (rows.length) query = query.lt('entry_no', rows[rows.length - 1].entry_no)
+    const { data, error } = await query
+    if (error) throw error
+    if (!data.length) break
+    rows.push(...(data as T[]))
+  }
+  return rows
 }
 
 export const errorText = (error: unknown) =>

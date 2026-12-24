@@ -182,6 +182,148 @@ describe('opening balances', () => {
   })
 })
 
+describe('bills', () => {
+  let supplier: string
+  type Item = [code: string, description: string, quantity: number, unitPrice: number]
+  type BillRow = { id: string; entry_id: string; total: number; paid: number; remaining: number; cancelled: boolean; payments: { entry_id: string }[] }
+
+  async function createBill(
+    items: Item[],
+    over: { request?: string; ref?: string; due?: string; paid?: number; from?: string; supplier?: string } = {},
+  ) {
+    const json = items.map(([code, description, quantity, unit_price]) => ({
+      account_id: account[code], description, quantity, unit_price,
+    }))
+    const row = await one<{ id: string }>('select create_bill($1, $2, $3, $4, $5, $6, $7, $8, $9) as id', [
+      over.request ?? randomUUID(), '2026-01-10', section, over.supplier ?? supplier, over.ref ?? null, over.due ?? null,
+      JSON.stringify(json), over.paid ?? 0, over.from ? account[over.from] : null,
+    ])
+    return row.id
+  }
+  const pay = async (bill: string, amount: number, from = '1000', request = randomUUID()) =>
+    (await one<{ id: string }>('select pay_bill($1, $2, $3, $4, $5) as id', [request, bill, '2026-01-20', account[from], amount])).id
+  const bill = (id: string) => one<BillRow>('select * from bill_list where id = $1', [id])
+  const cancel = (entry: string) => db.query('select reverse_entry($1, $2)', [entry, 'mistake'])
+  const due = async (person: string) =>
+    Number((await one<{ due: number }>(
+      'select coalesce(sum(credit - debit), 0) as due from person_balances where person_id = $1 and account_id = $2',
+      [person, account['2000']],
+    )).due)
+  const newSupplier = async (name: string) =>
+    (await one<{ id: string }>(`insert into people (name, kinds) values ($1, '{supplier}') returning id`, [name])).id
+
+  beforeAll(async () => {
+    await as(ACCOUNTANT)
+    supplier = await newSupplier('Supplier A')
+  })
+
+  it('totals the items, records what is paid now and leaves the rest due', async () => {
+    // 2.5 x 33.33 = 83.325, rounded to 83.33
+    const id = await createBill([['5000', 'Rice', 2.5, 3333], ['5000', 'Oil', 2, 10000], ['5100', 'Fan', 1, 50000]], {
+      ref: 'INV-1', due: '2026-02-10', paid: 20000, from: '1000',
+    })
+    expect(await bill(id)).toMatchObject({ total: 78333, paid: 20000, remaining: 58333, cancelled: false })
+    expect(await due(supplier)).toBe(58333)
+    await pay(id, 58333, '1010')
+    expect(await bill(id)).toMatchObject({ paid: 78333, remaining: 0 })
+    expect(await due(supplier)).toBe(0)
+    await expect(pay(id, 1)).rejects.toThrow(/more than what remains/)
+  })
+
+  it.each<[string, Item[], object, RegExp]>([
+    ['no items', [], {}, /1 and 100 items/],
+    ['a blank name', [['5000', ' ', 1, 100]], {}, /needs a name/],
+    ['a zero quantity', [['5000', 'Rice', 0, 100]], {}, /quantity/],
+    ['too many decimals', [['5000', 'Rice', 1.0001, 100]], {}, /quantity/],
+    ['a fraction of a paisa', [['5000', 'Rice', 1, 1.5]], {}, /price/],
+    ['a salary category', [['5400', 'Salary', 1, 100]], {}, /category/],
+    ['a cash category', [['1000', 'Cash', 1, 100]], {}, /category/],
+    ['a due date before the bill', [['5000', 'Rice', 1, 100]], { due: '2026-01-09' }, /due date/],
+    ['paying more than the bill', [['5000', 'Rice', 1, 100]], { paid: 101, from: '1000' }, /more than the bill/],
+    ['a negative payment', [['5000', 'Rice', 1, 100]], { paid: -1, from: '1000' }, /more than the bill/],
+    ['paying from a non-money account', [['5000', 'Rice', 1, 100]], { paid: 50, from: '5200' }, /cash, bank/],
+  ])('refuses %s', async (_name, items, over, message) => {
+    await as(ACCOUNTANT)
+    const before = await one<{ n: number }>('select count(*)::int as n from journal_entries')
+    await expect(createBill(items, over)).rejects.toThrow(message)
+    expect(await one('select count(*)::int as n from journal_entries')).toEqual(before) // nothing half saved
+  })
+
+  it('refuses someone who is not a supplier', async () => {
+    await expect(createBill([['5000', 'Rice', 1, 100]], { supplier: staff })).rejects.toThrow(/right type/)
+  })
+
+  it('saves a retried bill and a retried payment once', async () => {
+    const request = randomUUID()
+    const id = await createBill([['5300', 'Rent', 1, 1000]], { request, paid: 400, from: '1000' })
+    expect(await createBill([['5300', 'Rent', 1, 1000]], { request, paid: 400, from: '1000' })).toBe(id)
+    await expect(createBill([['5300', 'Rent', 2, 500]], { request, paid: 400, from: '1000' })).rejects.toThrow(/different entry/)
+
+    const payment = randomUUID()
+    const first = await pay(id, 600, '1000', payment)
+    expect(await pay(id, 600, '1000', payment)).toBe(first) // even though nothing remains now
+    await expect(pay(id, 500, '1000', payment)).rejects.toThrow(/different entry/)
+    expect(await bill(id)).toMatchObject({ paid: 1000, remaining: 0 })
+  })
+
+  it('refuses the same bill number twice, until the first is cancelled', async () => {
+    const id = await createBill([['5000', 'Rice', 1, 100]], { ref: 'DUP-9' })
+    await expect(createBill([['5000', 'Rice', 1, 100]], { ref: ' dup-9 ' })).rejects.toThrow(/already recorded/)
+    await cancel((await bill(id)).entry_id)
+    expect(await bill(id)).toMatchObject({ cancelled: true, remaining: 0 })
+    await expect(pay(id, 100)).rejects.toThrow(/cancelled/)
+    await expect(createBill([['5000', 'Rice', 1, 100]], { ref: 'DUP-9' })).resolves.toBeTruthy()
+  })
+
+  it('cancels a payment before its bill', async () => {
+    const id = await createBill([['5000', 'Rice', 1, 900]], { paid: 900, from: '1000' })
+    const row = await bill(id)
+    await expect(cancel(row.entry_id)).rejects.toThrow(/Cancel the payments first/)
+    await cancel(row.payments[0].entry_id)
+    expect(await bill(id)).toMatchObject({ paid: 0, remaining: 900 })
+    await expect(cancel(row.entry_id)).resolves.toBeTruthy()
+  })
+
+  it('stops a bill being paid again outside the Bills screen', async () => {
+    const other = await newSupplier('Supplier B')
+    await post([['3900', 300], ['2000', -300, other]]) // an old due without a bill
+    await createBill([['5000', 'Rice', 1, 500]], { supplier: other })
+    await expect(post([['2000', 301, other], ['1000', -301]])).rejects.toThrow(/unpaid bills/)
+    await post([['2000', 300, other], ['1000', -300]]) // exactly the old due
+    await expect(post([['2000', 1, other], ['1000', -1]])).rejects.toThrow(/unpaid bills/)
+    expect(await due(other)).toBe(500)
+  })
+
+  it('is closed to outsiders and cannot be edited', async () => {
+    await as(STRANGER)
+    expect((await db.query('select * from bill_list')).rows).toHaveLength(0)
+    expect((await db.query('select * from office_expense_days')).rows).toHaveLength(0)
+    await expect(createBill([['5000', 'Rice', 1, 100]])).rejects.toThrow(/permission/)
+    await as(null)
+    await expect(db.query('select * from bill_list')).rejects.toThrow(/permission denied/)
+    await expect(createBill([['5000', 'Rice', 1, 100]])).rejects.toThrow(/permission denied/)
+    await as(OWNER)
+    await expect(db.exec('update bill_items set quantity = 1')).rejects.toThrow(/permission denied/)
+    await expect(db.exec('delete from bill_payments')).rejects.toThrow(/permission denied/)
+    await db.exec('reset role')
+    await expect(db.exec('delete from bill_payments')).rejects.toThrow(/cannot be changed/)
+  })
+})
+
+describe('daily expenses', () => {
+  it('totals office expenses per day without cancelled ones', async () => {
+    await as(ACCOUNTANT)
+    const date = '2026-03-05'
+    await post([['5200', 150], ['1000', -150]], { date })
+    await post([['5210', 250], ['1000', -250]], { date })
+    await post([['5300', 9999], ['1000', -9999]], { date }) // rent is not a daily office expense
+    const wrong = await post([['5200', 70], ['1000', -70]], { date })
+    await db.query('select reverse_entry($1, $2)', [wrong, 'typed twice'])
+    const rows = (await db.query('select total from office_expense_days where entry_date = $1', [date])).rows
+    expect(rows).toEqual([{ total: 400 }])
+  })
+})
+
 describe('cancelling and totals', () => {
   const loanTotals = () =>
     one<{ debit: number; credit: number }>(

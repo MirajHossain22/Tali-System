@@ -7,7 +7,7 @@ One record of Rtmart's money, used on Windows and Android, for all sections.
 | Role | Can do |
 |---|---|
 | Owner | Everything, including sections and accounts. Changes to setup data are logged in the database (no screen yet) |
-| Accountant | Record and cancel entries, manage people |
+| Accountant | Record and cancel entries and bills, pay bills, manage people |
 | Staff (planned) | See only their own meals and salary |
 
 ## Money rules (built and tested)
@@ -16,19 +16,23 @@ One record of Rtmart's money, used on Windows and Android, for all sections.
 - Pressing Save twice, or retrying after a lost connection without changing the entry, saves once.
 - Amounts are exact to the paisa. Future dates are refused.
 - Partner investment and loans are kept separate.
+- A bill's total is calculated from its items. Paid and remaining amounts are calculated from its payments.
+- A payment cannot be more than what remains on the bill, even if two people pay at the same moment.
+- The same bill number from the same supplier is refused.
+- A bill with payments cannot be cancelled until its payments are cancelled.
 - Balances are calculated from entries. Only the opening balances are typed, and each is accepted once per section, account and person.
 
 ## Delivery plan
 | Phase | Content | Status |
 |---|---|---|
 | 1 | Login, sections, people, accounts, opening balances, entries, ledger, balances | Built, tested on a test system |
-| 2 | Purchase with items and supplier dues, daily expense shortcuts, bills with due dates | Not started |
+| 2 | Purchase with items and supplier dues, daily expense shortcuts, bills with due dates | Built, tested on a test system |
 | 3 | Partner profile, loan schedules, profit share | Not started |
 | 4 | Salary sheet, festival bonus, incentive, director remuneration | Not started |
 | 5 | Meal management, product costing | Not started |
 | 6 | Date-range reports, Excel/PDF export, month closing | Not started |
 
-In phase 1, salary, expenses, purchases, loans and investment can already be recorded as money entries. The detailed screens come in later phases.
+Purchases, rent, electricity and internet are all recorded in **Bills**. Tea, sugar, tissue and other small spending go in **Daily expense**. Salary, loans and investment are recorded with **New entry** until their detailed screens are built.
 
 ## Please confirm
 | # | Assumption used now | Answer |
@@ -54,6 +58,10 @@ In phase 1, salary, expenses, purchases, loans and investment can already be rec
 - No entry can be saved without internet.
 - The system does not stop cash or a loan balance from going below zero.
 - There is no month closing yet: an entry can be dated in an earlier month.
+- Bills record what was bought, not stock on hand.
+- An advance paid to a supplier is not matched to a later bill. Cancel the advance and record it as a payment on the bill.
+- A due from before Tali is entered as an opening balance and paid with New entry, not in Bills.
+- The app shows overdue bills but does not send reminders.
 - Opening balances are entered one at a time, each under one section.
 
 Approved by: ______________  Date: ______________

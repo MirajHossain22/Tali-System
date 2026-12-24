@@ -11,8 +11,7 @@ const ofType = (type: Account['type']): Pick => (a) => a.type === type
 export const ENTRY_KINDS = {
   expense: { label: 'Expense, bill or salary (paid)', debit: ofType('expense'), credit: money },
   income: { label: 'Sales or other income (received)', debit: money, credit: ofType('income') },
-  purchase_due: { label: 'Purchase on credit', debit: codes('5000', '5100', '1300'), credit: codes('2000') },
-  pay_supplier: { label: 'Pay a supplier', debit: codes('2000'), credit: money },
+  pay_supplier: { label: 'Pay an old supplier due (not on a bill)', debit: codes('2000'), credit: money },
   investment: { label: 'Partner invests', debit: money, credit: codes('3000') },
   withdrawal: { label: 'Partner withdraws', debit: codes('3100'), credit: money },
   loan_taken: { label: 'Loan taken', debit: money, credit: codes('2100') },

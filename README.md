@@ -58,7 +58,7 @@ Never put the `service_role` key in the app or in `.env`.
 
 ## Change the database
 
-Never edit a migration that has reached the live database. Add a new file with the next number (`0003_...sql`), add tests, run both test commands, then `npx supabase db push`.
+Never edit a migration that has reached the live database. Add a new file with the next number (`0004_...sql`), add tests, run both test commands, then `npx supabase db push`.
 
 ## Backup and restore
 

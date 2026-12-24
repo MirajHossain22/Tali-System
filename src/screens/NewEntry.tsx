@@ -1,7 +1,8 @@
-import { type FormEvent, useRef, useState } from 'react'
+import { type FormEvent, useState } from 'react'
 import { buildLines, ENTRY_KINDS, type EntryKind } from '../lib/entries'
+import { Choose, Result } from '../lib/fields'
 import { formatTaka, parseTaka, today } from '../lib/money'
-import { db, errorText } from '../lib/supabase'
+import { useSave } from '../lib/save'
 import type { Master } from '../lib/types'
 
 export default function NewEntry({ master }: { master: Master }) {
@@ -14,10 +15,7 @@ export default function NewEntry({ master }: { master: Master }) {
   const [personId, setPersonId] = useState('')
   const [amount, setAmount] = useState('')
   const [memo, setMemo] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [result, setResult] = useState<{ ok: boolean; text: string }>()
-  const request = useRef<{ key: string; id: string }>(undefined)
-  const sending = useRef(false)
+  const { busy, result, save, refuse } = useSave()
 
   const accounts = master.accounts.filter((a) => a.active)
   const fromList = accounts.filter(ENTRY_KINDS[kind].credit)
@@ -35,9 +33,8 @@ export default function NewEntry({ master }: { master: Master }) {
 
   async function submit(event: FormEvent) {
     event.preventDefault()
-    if (sending.current) return
     if (!section || !from || !to || (needsPerson && !person) || paisa === null || !memo.trim()) {
-      setResult({ ok: false, text: paisa === null ? 'Enter a valid amount, for example 1250.50' : 'Fill in every field' })
+      refuse(paisa === null ? 'Enter a valid amount, for example 1250.50' : 'Fill in every field')
       return
     }
     const args = {
@@ -46,44 +43,10 @@ export default function NewEntry({ master }: { master: Master }) {
       p_memo: memo.trim(),
       p_lines: buildLines(to, from, paisa, person?.id ?? ''),
     }
-    // Same content keeps the same request id, so retrying after a lost connection cannot post twice.
-    const key = JSON.stringify(args)
-    if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() }
-
-    sending.current = true
-    setBusy(true)
-    setResult(undefined)
-    try {
-      const { error } = await db().rpc('post_entry', { p_request_id: request.current.id, ...args })
-      if (error) throw error
-      request.current = undefined
-      setResult({ ok: true, text: `Saved ৳${formatTaka(paisa)}: ${args.p_memo}` })
-      setAmount('')
-      setMemo('')
-    } catch (e) {
-      // A database error carries a code: it was refused. No code means the reply never arrived.
-      const refused = Boolean((e as { code?: string }).code)
-      setResult({
-        ok: false,
-        text: refused
-          ? `Not saved: ${errorText(e)}`
-          : `Not confirmed: ${errorText(e)}. Press Save again without changing anything; it will not be saved twice. If you close this screen, check the Ledger first.`,
-      })
-    } finally {
-      sending.current = false
-      setBusy(false)
-    }
+    if (!(await save('post_entry', args, `Saved ৳${formatTaka(paisa)}: ${args.p_memo}`))) return
+    setAmount('')
+    setMemo('')
   }
-
-  const select = (label: string, value: string, list: { id: string; name: string }[], set: (id: string) => void) => (
-    <label>
-      {label}
-      <select value={value} onChange={(e) => set(e.target.value)} required>
-        <option value="">Choose…</option>
-        {list.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
-      </select>
-    </label>
-  )
 
   return (
     <form onSubmit={submit} className="narrow">
@@ -101,14 +64,14 @@ export default function NewEntry({ master }: { master: Master }) {
           {Object.entries(ENTRY_KINDS).map(([id, k]) => <option key={id} value={id}>{k.label}</option>)}
         </select>
       </label>
-      {select('Section', section?.id ?? '', sections, setSectionId)}
+      <Choose label="Section" value={section?.id ?? ''} list={sections} set={setSectionId} />
       <label>
         Date
         <input type="date" value={date} max={today()} onChange={(e) => setDate(e.target.value)} required />
       </label>
-      {select('From', from?.id ?? '', fromList, setFromId)}
-      {select('To', to?.id ?? '', toList, setToId)}
-      {needsPerson && select('Person', person?.id ?? '', people, setPersonId)}
+      <Choose label="From" value={from?.id ?? ''} list={fromList} set={setFromId} />
+      <Choose label="To" value={to?.id ?? ''} list={toList} set={setToId} />
+      {needsPerson && <Choose label="Person" value={person?.id ?? ''} list={people} set={setPersonId} />}
       <label>
         Amount (৳)
         <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} required />
@@ -118,7 +81,7 @@ export default function NewEntry({ master }: { master: Master }) {
         Description
         <input value={memo} onChange={(e) => setMemo(e.target.value)} maxLength={200} required />
       </label>
-      {result && <p role="alert" className={result.ok ? 'ok' : 'error'}>{result.text}</p>}
+      <Result result={result} />
       <button disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
     </form>
   )

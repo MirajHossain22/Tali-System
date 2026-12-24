@@ -3,6 +3,8 @@ import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import { db, errorText, fetchAll, supabase } from './lib/supabase'
 import type { Account, Master, Person, Profile, Section } from './lib/types'
 import Balances from './screens/Balances'
+import Bills from './screens/Bills'
+import Daily from './screens/Daily'
 import Ledger from './screens/Ledger'
 import NewEntry from './screens/NewEntry'
 import Setup from './screens/Setup'
@@ -69,7 +71,7 @@ function Login() {
   )
 }
 
-const TABS = ['New entry', 'Ledger', 'Balances', 'Setup'] as const
+const TABS = ['New entry', 'Daily expense', 'Bills', 'Ledger', 'Balances', 'Setup'] as const
 
 function Workspace({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<Profile | null>()
@@ -135,6 +137,8 @@ function Workspace({ userId }: { userId: string }) {
       </nav>
       {error && <p role="alert" className="error">{error}</p>}
       {tab === 'New entry' && <NewEntry master={master} />}
+      {tab === 'Daily expense' && <Daily master={master} />}
+      {tab === 'Bills' && <Bills master={master} />}
       {tab === 'Ledger' && <Ledger master={master} />}
       {tab === 'Balances' && <Balances master={master} />}
       {tab === 'Setup' && <Setup master={master} isOwner={profile.role === 'owner'} reload={reload} />}

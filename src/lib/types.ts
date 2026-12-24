@@ -28,3 +28,20 @@ export type LedgerRow = {
 }
 export type AccountBalance = { section_id: string; account_id: string; debit: number; credit: number }
 export type PersonBalance = { person_id: string; account_id: string; debit: number; credit: number }
+export type Bill = {
+  id: string
+  entry_id: string
+  entry_no: number
+  bill_date: string
+  section_id: string
+  supplier_id: string
+  bill_ref: string | null
+  due_date: string | null
+  total: number
+  paid: number
+  remaining: number
+  cancelled: boolean
+  items: { account_id: string; description: string; quantity: number; unit_price: number; amount: number }[]
+  payments: { entry_id: string; entry_no: number; entry_date: string; account_id: string; amount: number }[]
+}
+export type ExpenseDay = { entry_date: string; section_id: string; total: number }
