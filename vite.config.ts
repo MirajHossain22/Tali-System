@@ -1,8 +1,18 @@
 import react from '@vitejs/plugin-react'
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import { VitePWA } from 'vite-plugin-pwa'
 
-export default defineConfig({
+/** Everything named VITE_... can be read by anyone who opens the app, so stop before a secret key gets in there. */
+function refuseSecrets(mode: string) {
+  for (const [name, value] of Object.entries(loadEnv(mode, process.cwd(), 'VITE_'))) {
+    const oldKey = Buffer.from(value.split('.')[1] ?? '', 'base64url').toString() // what an older key says about itself
+    if (value.startsWith('sb_secret_') || oldKey.includes('"service_role"')) {
+      throw new Error(`${name} holds a secret key, which would give everyone full access to the data. Use the publishable key.`)
+    }
+  }
+}
+
+export default defineConfig(({ mode }) => (refuseSecrets(mode), {
   plugins: [
     react(),
     // Caches only the app files. Money data is always read live, never from cache.
@@ -25,4 +35,4 @@ export default defineConfig({
       },
     }),
   ],
-})
+}))

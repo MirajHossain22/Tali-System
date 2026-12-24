@@ -41,8 +41,8 @@ describe.skipIf(import.meta.env.MODE !== 'ui')('the app in a browser', () => {
   const button = (name: string | RegExp, on = page) => on.getByRole('button', { name, exact: typeof name === 'string' })
   const field = (label: string | RegExp, on = page) => on.getByLabel(label, { exact: typeof label === 'string' })
   /** Short lists are a select, long ones a box to type in. The name of a select includes its options, so match only how it starts. */
-  async function choose(label: string, value: string, nth = 0) {
-    const control = page.locator('main').getByLabel(new RegExp(`^${label}`)).nth(nth)
+  async function choose(label: string, value: string, nth = 0, on = page) {
+    const control = on.locator('main').getByLabel(new RegExp(`^${label}`)).nth(nth)
     if (await control.evaluate((e) => e.tagName) === 'SELECT') await control.selectOption({ label: value })
     else await control.fill(value)
   }
@@ -52,6 +52,13 @@ describe.skipIf(import.meta.env.MODE !== 'ui')('the app in a browser', () => {
     await expect.poll(() => on.getByText('Loading…').count(), { timeout: 8_000 }).toBe(0)
   }
   const text = (on = page) => on.locator('main').innerText()
+  async function openPerson(name: string) {
+    await visit('people')
+    await field('Name or phone').fill(name)
+    await page.getByRole('link', { name }).click()
+    await page.getByRole('link', { name: '← Everyone' }).waitFor() // the list shows amounts as well
+    await expect.poll(() => page.getByText('Loading…').count()).toBe(0)
+  }
   async function signIn(on: Page, login: string, password: string) {
     await on.goto(URL)
     await on.locator('input[name=login]').fill(login)
@@ -381,10 +388,8 @@ describe.skipIf(import.meta.env.MODE !== 'ui')('the app in a browser', () => {
     await button('Share profit').click()
     await saved(/৳1,000.00/)
 
-    await visit('people')
-    await field('Name or phone').fill(partner)
-    await page.getByRole('link', { name: partner }).click()
-    await expect.poll(() => text()).toMatch(/Partner Investment\s+1,00,000\.00/)
+    await openPerson(partner)
+    expect(await text()).toMatch(/Partner Investment\s+1,00,000\.00/)
     expect(await text()).toMatch(/Profit Share Payable\s+1,000\.00/)
     expect(await page.getByText('Plan loan instalments').count()).toBe(0) // nothing to plan without a loan
 
@@ -396,9 +401,7 @@ describe.skipIf(import.meta.env.MODE !== 'ui')('the app in a browser', () => {
     await field('Description').fill('Loan from partner')
     await button('Save').click()
     await saved('Saved ৳15,000.00')
-    await visit('people')
-    await field('Name or phone').fill(partner)
-    await page.getByRole('link', { name: partner }).click()
+    await openPerson(partner)
     await page.getByText('Plan loan instalments').click()
     await field('First due date').fill(LAST_MONTH)
     await field(/^Amount each month/).fill('5000')
@@ -487,11 +490,27 @@ describe.skipIf(import.meta.env.MODE !== 'ui')('the app in a browser', () => {
     await expect.poll(() => text()).toContain(`accountant ${run}`)
   })
 
+  it('records a mistake in the app for the owner', async () => {
+    const other = await open()
+    await signIn(other, logins.owner.login, logins.owner.password)
+    await other.getByRole('heading', { name: 'Dashboard' }).waitFor()
+    await other.route('**/rest/v1/rpc/account_totals', (route) =>
+      route.fulfill({ status: 500, json: { code: 'XX000', message: 'Broken on purpose', details: null, hint: null } }))
+    await visit('reports', other)
+    await other.getByText('Broken on purpose').waitFor()
+    await visit('history?view=errors', other)
+    await expect.poll(() => text(other)).toContain('Broken on purpose')
+    expect(await text(other)).toMatch(new RegExp(`Boss ${run}[^]*Screen #/reports, code XX000`))
+    await other.context().close()
+    expect(problems.splice(0).filter((p) => !p.includes('status of 500'))).toEqual([])
+  })
+
   it('has no broken screen on a computer or a phone', async () => {
     const screens = [
       'dashboard', 'sales?view=new', 'sales?view=day', 'sales?view=open', 'sales?view=all', 'bills?view=open', 'bills?view=all', 'bills?view=new', 'daily',
       'entry', 'stock', 'stock?view=products', 'stock?view=count', 'stock?view=opening', 'costing', 'people', 'salary', 'meals', 'share', 'ledger',
-      'balances', 'reports', 'reports?view=book', 'reports?view=products', 'reports?view=close', 'setup', 'users', 'history', 'account', 'help',
+      'balances', 'reports', 'reports?view=book', 'reports?view=products', 'reports?view=close', 'setup', 'users', 'history', 'history?view=errors',
+      'account', 'help',
     ]
     for (const [name, size] of [['computer', { width: 1280, height: 860 }], ['phone', PHONE]] as const) {
       await page.setViewportSize(size)
@@ -577,6 +596,42 @@ describe.skipIf(import.meta.env.MODE !== 'ui')('the app in a browser', () => {
     }
     await dark.context().close()
     expect(problems).toEqual([])
+  })
+
+  it('saves once when the answer never arrives and Save is pressed again', async () => {
+    const slow = await open()
+    await slow.clock.install() // so the test need not wait 20 seconds
+    await signIn(slow, logins.owner.login, logins.owner.password)
+    await slow.getByRole('heading', { name: 'Dashboard' }).waitFor()
+    const ids: string[] = []
+    let stored = 0
+    await slow.route('**/rest/v1/rpc/post_entry', async (route) => {
+      ids.push(route.request().postDataJSON().p_request_id)
+      const response = await route.fetch() // the server saves it...
+      stored++
+      if (ids.length > 1) await route.fulfill({ response }) // ...but its first answer gets lost
+    })
+
+    const memo = `Lost answer ${run}`
+    await visit('entry?kind=transfer', slow)
+    await choose('Section', names.section, 0, slow)
+    await choose('From', 'Cash in Hand', 0, slow)
+    await choose('To', 'Bank', 0, slow)
+    await field(/^Amount/, slow).fill('5')
+    await field('Description', slow).fill(memo)
+    await button('Save', slow).click()
+    await expect.poll(() => stored).toBe(1)
+    expect(await text(slow)).toContain('Saving…')
+    await slow.clock.fastForward(21_000)
+    const alert = slow.getByRole('alert')
+    await expect.poll(() => alert.allTextContents()).toEqual([expect.stringMatching(/^Not confirmed: The server did not answer in time\. Press Save again/)])
+
+    await button('Save', slow).click()
+    await expect.poll(() => alert.allTextContents()).toEqual([expect.stringContaining('Saved ৳5.00')])
+    expect(ids).toEqual([ids[0], ids[0]])
+    await visit('ledger', slow)
+    await expect.poll(() => slow.getByText(memo).count()).toBe(1)
+    await slow.context().close()
   })
 
   it('says so when the internet is gone, and does not lose a half-filled form', async () => {

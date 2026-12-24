@@ -508,3 +508,38 @@ describe('reports and month closing', () => {
     await expect(cancelEntry(old)).resolves.toBeTruthy()
   })
 })
+
+describe('app errors', () => {
+  const send = (error: object) => db.query('select report_app_error($1)', [JSON.stringify(error)])
+  async function recorded() {
+    await as(OWNER)
+    return (await db.query<{ message: string }>('select * from app_errors order by id')).rows
+  }
+
+  it('records what a user reports, cut to size, and shows it to the owner only', async () => {
+    await as(ACCOUNTANT)
+    await send({ screen: '#/sales', code: '57014', message: 'x'.repeat(5000), detail: 'where', device: 'phone' })
+    expect((await db.query('select * from app_errors')).rows).toEqual([])
+    const [row] = await recorded()
+    expect(row).toMatchObject({ user_id: ACCOUNTANT, screen: '#/sales', code: '57014', detail: 'where', device: 'phone' })
+    expect(row.message).toHaveLength(1000)
+  })
+
+  it('takes nothing from outsiders and at most 20 an hour from one user', async () => {
+    await as(null)
+    await expect(send({ message: 'visitor' })).rejects.toThrow('permission denied')
+    await as(STRANGER)
+    await send({ message: 'no access' })
+    await as(ACCOUNTANT)
+    await expect(db.query(`delete from app_errors`)).rejects.toThrow('permission denied')
+    for (let i = 0; i < 25; i++) await send({ message: 'again' })
+    expect((await recorded()).map((row) => row.message.slice(0, 5))).toEqual(['xxxxx', ...Array(19).fill('again')])
+  })
+
+  it('forgets them after 90 days', async () => {
+    await db.exec(`reset role; update app_errors set at = now() - interval '91 days'`)
+    await as(ACCOUNTANT)
+    await send({ message: 'new' })
+    expect((await recorded()).map((row) => row.message)).toEqual(['new'])
+  })
+})

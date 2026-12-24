@@ -23,6 +23,7 @@ h1 { font-size: 1.4rem; margin: 0; }
 h2 { font-size: 1.05rem; margin: 1.5rem 0 .5rem; }
 p { margin: .5rem 0; }
 small { color: var(--muted); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; }
 a { color: var(--accent-text); }
 :focus-visible { outline: 3px solid var(--accent-text); outline-offset: 2px; }
 

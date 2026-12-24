@@ -13,7 +13,8 @@
     "check": "npm test && npm run build",
     "test:ui": "vitest run --mode ui tests/ui.test.ts",
     "test:db": "node tests/stack.mjs",
-    "backup": "node scripts/backup.mjs"
+    "backup": "node scripts/backup.mjs",
+    "restore": "node scripts/restore.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.121.0",

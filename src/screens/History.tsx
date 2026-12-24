@@ -1,6 +1,8 @@
 import { useState } from 'react'
+import { showTime } from '../lib/dates'
+import { Chips, Problem } from '../lib/fields'
+import { useView } from '../lib/route'
 import { db } from '../lib/supabase'
-import { Problem } from '../lib/fields'
 import { useLoad } from '../lib/useLoad'
 
 type Change = {
@@ -13,6 +15,20 @@ type Change = {
   changed_at: string
 }
 
+type AppError = {
+  id: number
+  at: string
+  screen: string
+  code: string | null
+  message: string
+  detail: string | null
+  device: string | null
+  profiles: { full_name: string }
+}
+
+const VIEWS = { changes: 'Changes', errors: 'App errors' }
+type View = keyof typeof VIEWS
+
 const PAGE = 50
 const TABLES: Record<string, string> = {
   profiles: 'User access', sections: 'Section', people: 'Person', accounts: 'Account',
@@ -22,6 +38,16 @@ const TABLES: Record<string, string> = {
 const show = (value: unknown) => (Array.isArray(value) ? value.join(', ') : String(value ?? 'empty'))
 
 export default function History() {
+  const [view, setView] = useView<View>('history', ['changes', 'errors'])
+  return (
+    <section>
+      <Chips label="Show" views={VIEWS} view={view} set={setView} />
+      {view === 'changes' ? <Changes /> : <AppErrors />}
+    </section>
+  )
+}
+
+function Changes() {
   const [pages, setPages] = useState(1)
   const { data, error, load } = useLoad(async () => {
     const [changes, users] = await Promise.all([
@@ -43,7 +69,7 @@ export default function History() {
   if (error) return <Problem error={error} retry={load} />
   if (!data) return <p>Loading…</p>
   return (
-    <section>
+    <>
       <p><small>Changes to setup, meals and plans. Money entries never change; see them in the Ledger.</small></p>
       <table>
         <thead><tr><th>When</th><th>Change</th></tr></thead>
@@ -53,7 +79,7 @@ export default function History() {
             return (
               <tr key={row.id}>
                 <td>
-                  {new Date(row.changed_at).toLocaleString('en-GB', { timeZone: 'Asia/Dhaka', dateStyle: 'medium', timeStyle: 'short' })}<br />
+                  {showTime(row.changed_at)}<br />
                   <small>{row.changed_by ? data.users.get(row.changed_by) ?? 'unknown' : 'system'}</small>
                 </td>
                 <td>
@@ -71,6 +97,41 @@ export default function History() {
         </tbody>
       </table>
       {data.rows.length === pages * PAGE && <button onClick={() => setPages(pages + 1)}>Show older</button>}
-    </section>
+    </>
+  )
+}
+
+function AppErrors() {
+  const { data, error, load } = useLoad(async () => {
+    const { data, error } = await db().from('app_errors').select('*, profiles(full_name)').order('id', { ascending: false }).limit(100)
+    if (error) throw error
+    return data as AppError[]
+  }, [])
+
+  if (error) return <Problem error={error} retry={load} />
+  if (!data) return <p>Loading…</p>
+  if (!data.length) return <p>No errors recorded. If the app itself goes wrong for someone, it shows here.</p>
+  return (
+    <>
+      <p><small>The latest mistakes in the app itself, kept for 90 days. Show them to whoever looks after Tali.</small></p>
+      <table>
+        <thead><tr><th>When</th><th>What went wrong</th></tr></thead>
+        <tbody>
+          {data.map((row) => (
+            <tr key={row.id}>
+              <td>{showTime(row.at)}<br /><small>{row.profiles.full_name}</small></td>
+              <td>
+                <strong>{row.message}</strong>
+                <div><small>Screen {row.screen}{row.code && `, code ${row.code}`}</small></div>
+                <details>
+                  <summary>Technical details</summary>
+                  <pre>{[row.detail, row.device].filter(Boolean).join('\n\n')}</pre>
+                </details>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </>
   )
 }

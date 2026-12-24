@@ -264,10 +264,13 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
     const users = (await owner.rpc('list_users')).data as { email: string; role: string; last_sign_in_at: string | null }[]
     expect(users.find((u) => u.email === email)).toMatchObject({ role: 'accountant', last_sign_in_at: expect.any(String) })
 
+    const elsewhere = createClient(url, anonKey, { auth: { persistSession: false } })
+    await elsewhere.auth.signInWithPassword({ email, password: 'first-password' })
     const reset = { action: 'reset_password', user_id: made.data.user_id, password: 'second-password' }
     expect(await problem(await manage(accountant, reset))).toContain('Only the owner')
     expect((await manage(owner, reset)).error).toBeNull()
     expect((await login('first-password')).error).not.toBeNull()
+    expect((await elsewhere.auth.refreshSession()).error).not.toBeNull() // whoever was signed in is out as well
     expect((await login('second-password')).error).toBeNull()
     const log = await owner.from('audit_log').select('action, changed_by').eq('row_id', made.data.user_id).order('id')
     expect(log.data!.map((l) => l.action)).toEqual(['INSERT', 'PASSWORD'])

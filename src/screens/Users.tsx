@@ -1,4 +1,5 @@
 import { type FormEvent, useState } from 'react'
+import { showTime } from '../lib/dates'
 import { Choose, Modal, nameOf, Problem, Result } from '../lib/fields'
 import type { SaveResult } from '../lib/save'
 import { db, errorText } from '../lib/supabase'
@@ -20,9 +21,7 @@ const ROLES: Record<Profile['role'], string> = {
   accountant: 'Accountant: records and sees all money, but not users',
   staff: 'Staff: only their own salary and meals',
 }
-const when = (time: string | null) => time
-  ? `last signed in ${new Date(time).toLocaleString('en-GB', { timeZone: 'Asia/Dhaka', dateStyle: 'medium', timeStyle: 'short' })}`
-  : 'never signed in'
+const when = (time: string | null) => (time ? `last signed in ${showTime(time)}` : 'never signed in')
 
 export default function Users({ master, self }: { master: Master; self: string }) {
   const [open, setOpen] = useState<UserRow | 'new'>()

@@ -1,12 +1,14 @@
 import { Component, type ReactNode, StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import { report } from './lib/supabase'
 import './styles.css'
 
 /** Without this, one unexpected mistake in the app would leave an empty white page. */
 class Safety extends Component<{ children: ReactNode }, { error?: Error }> {
   state: { error?: Error } = {}
   static getDerivedStateFromError = (error: Error) => ({ error })
+  componentDidCatch = report
 
   render() {
     if (!this.state.error) return this.props.children
@@ -21,6 +23,10 @@ class Safety extends Component<{ children: ReactNode }, { error?: Error }> {
     )
   }
 }
+
+// Mistakes that happen outside a screen, for example after a click.
+window.addEventListener('error', (e) => e.error && report(e.error))
+window.addEventListener('unhandledrejection', (e) => report(e.reason))
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
