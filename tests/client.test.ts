@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import { buildLines, ENTRY_KINDS } from '../src/lib/entries'
 import { itemAmount, parseQuantity } from '../src/lib/bills'
+import { toCsv } from '../src/lib/csv'
+import { addMonths, monthEnd } from '../src/lib/dates'
+import { splitAmount } from '../src/lib/share'
 import { parseTaka, today } from '../src/lib/money'
 import type { Account } from '../src/lib/types'
 
@@ -28,6 +31,31 @@ describe('bill items', () => {
     expect(itemAmount(2500, 3333)).toBe(8333) // 8332.5
     expect(itemAmount(333, 1000)).toBe(333)
     expect(itemAmount(999_999_999, 9_999_999)).toBe(9_999_998_990_000) // too big for plain number maths
+  })
+})
+
+describe('dates', () => {
+  it('keeps monthly due dates inside the month', () => {
+    expect(addMonths('2026-01-31', 1)).toBe('2026-02-28')
+    expect(addMonths('2028-01-31', 1)).toBe('2028-02-29')
+    expect(addMonths('2026-12-15', 1)).toBe('2027-01-15')
+    expect(addMonths('2026-01-15', -1)).toBe('2025-12-15')
+    expect(monthEnd('2026-04-03')).toBe('2026-04-30')
+  })
+})
+
+describe('splitAmount', () => {
+  it.each([
+    [1000, [1, 1, 1], [334, 333, 333]],
+    [100, [50_000, 30_000, 20_000], [50, 30, 20]],
+    [7, [0, 5], [0, 7]],
+    [100, [0, 0], [0, 0]],
+  ])('splits %d by %j', (total, weights, parts) => expect(splitAmount(total, weights)).toEqual(parts))
+})
+
+describe('csv', () => {
+  it('quotes text and stops Excel running it as a formula', () => {
+    expect(toCsv([['a,b', 'say "hi"', '=1+1', -5, null]])).toBe(`"a,b","say ""hi""",'=1+1,-5,`)
   })
 })
 

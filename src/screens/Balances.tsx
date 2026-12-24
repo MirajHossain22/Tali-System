@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react'
+import { debitNormal } from '../lib/entries'
 import { formatTaka } from '../lib/money'
 import { errorText, fetchAll } from '../lib/supabase'
-import type { Account, AccountBalance, Master, PersonBalance } from '../lib/types'
+import type { AccountBalance, Master, PersonBalance } from '../lib/types'
 
 /** Assets and expenses grow on debit; liabilities, investment and income grow on credit. */
-const debitNormal = (a: Account) => a.type === 'asset' || a.type === 'expense'
 
 export default function Balances({ master }: { master: Master }) {
   const [data, setData] = useState<{ accounts: AccountBalance[]; people: PersonBalance[] }>()

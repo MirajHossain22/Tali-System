@@ -6,8 +6,9 @@ h1 { margin: 0; color: var(--accent); }
 nav, .chips { display: flex; flex-wrap: wrap; gap: .25rem; margin: 1rem 0; }
 nav button, .chips button { white-space: nowrap; background: transparent; color: inherit; border: 1px solid var(--accent); }
 nav button[aria-current], .chips button[aria-pressed='true'] { background: var(--accent); color: #fff; }
-form, fieldset { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+form, fieldset, .fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
 label { display: grid; grid-template-columns: minmax(0, 1fr); gap: .25rem; }
+label.row { grid-template-columns: minmax(0, 1fr) 8rem; align-items: center; }
 label.check { display: flex; align-items: center; min-height: 2rem; }
 .narrow { max-width: 26rem; }
 input, select, button { font: inherit; padding: .6rem; border-radius: .4rem; border: 1px solid #8888; min-height: 2.75rem; box-sizing: border-box; }
@@ -30,3 +31,13 @@ li { margin: .4rem 0; }
 .error { color: #dc2626; }
 .ok { color: #16a34a; }
 @media (max-width: 30rem) { table { font-size: .875rem; } th, td { padding: .4rem .25rem; } }
+.phone-nav { display: none; }
+@media (max-width: 40rem) {
+  nav { display: none; }
+  .phone-nav { display: grid; margin: 1rem 0; }
+}
+@media print {
+  header, nav, .phone-nav, form, button, .no-print { display: none !important; }
+  main { max-width: none; padding: 0; }
+  tr { break-inside: avoid; }
+}

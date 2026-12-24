@@ -5,7 +5,7 @@ import { cancelEntry } from '../lib/save'
 import { errorText, fetchAll, fetchLatest } from '../lib/supabase'
 import type { Bill, Master } from '../lib/types'
 import NewBill from './NewBill'
-import PayBill from './PayBill'
+import PayForm from './PayForm'
 
 const PAGE = 50
 
@@ -128,7 +128,17 @@ export default function Bills({ master }: { master: Master }) {
               </table>
               <p><small>{nameOf(master.sections, bill.section_id)}</small></p>
               {/* key: the form starts again with the new remaining amount after each payment */}
-              {bill.remaining > 0 && <PayBill key={bill.remaining} bill={bill} master={master} done={load} />}
+              {bill.remaining > 0 && (
+                <PayForm
+                  key={bill.remaining}
+                  title={`Pay bill #${bill.entry_no}`}
+                  remaining={bill.remaining}
+                  master={master}
+                  request={(date, moneyId, paisa) =>
+                    ['pay_bill', { p_bill_id: bill.id, p_entry_date: date, p_money_account_id: moneyId, p_amount: paisa }]}
+                  done={load}
+                />
+              )}
               {!bill.cancelled && bill.paid === 0 && (
                 <button className="plain" onClick={() => cancel(bill.entry_id, `bill #${bill.entry_no}`)}>Cancel bill</button>
               )}

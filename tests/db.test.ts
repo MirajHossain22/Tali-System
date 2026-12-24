@@ -359,3 +359,216 @@ describe('cancelling and totals', () => {
     ).rejects.toThrow(/balance/)
   })
 })
+
+const cancelEntry = (entry: string) => db.query('select reverse_entry($1, $2)', [entry, 'mistake'])
+const newPerson = async (name: string, ...kinds: string[]) =>
+  (await one<{ id: string }>('insert into people (name, kinds) values ($1, $2) returning id', [name, kinds])).id
+
+describe('loan instalments', () => {
+  it('follows the real loan balance, earliest instalment first', async () => {
+    await as(ACCOUNTANT)
+    const lender = await newPerson('Lender', 'lender')
+    await post([['1000', 900], ['2100', -900, lender]])
+    for (const month of ['02', '03', '04']) {
+      await db.query(`insert into loan_instalments (person_id, kind, due_date, amount) values ($1, 'taken', $2, 300)`, [lender, `2026-${month}-01`])
+    }
+    const unpaid = async () =>
+      (await db.query<{ unpaid: number }>('select unpaid from loan_schedule where person_id = $1 order by due_date', [lender])).rows.map((r) => r.unpaid)
+    expect(await unpaid()).toEqual([300, 300, 300])
+    const paid = await post([['2100', 400, lender], ['1000', -400]])
+    expect(await unpaid()).toEqual([0, 200, 300])
+    await cancelEntry(paid)
+    expect(await unpaid()).toEqual([300, 300, 300])
+    await expect(db.exec('delete from loan_instalments')).rejects.toThrow(/permission denied/)
+  })
+})
+
+describe('profit share', () => {
+  it('never pays a partner more than their share', async () => {
+    await as(ACCOUNTANT)
+    const a = await newPerson('Partner A', 'partner')
+    const b = await newPerson('Partner B', 'partner')
+    const share = await post([['3200', 1000], ['2200', -600, a], ['2200', -400, b]])
+    await expect(post([['2200', 601, a], ['1000', -601]])).rejects.toThrow(/more than what is owed/)
+    const paid = await post([['2200', 600, a], ['1000', -600]])
+    await expect(cancelEntry(share)).rejects.toThrow(/cancel the payments first/)
+    await cancelEntry(paid)
+    await expect(cancelEntry(share)).resolves.toBeTruthy()
+  })
+})
+
+describe('salary', () => {
+  type Row = { person_id: string; basic?: number; bonus?: number; incentive?: number; advance?: number }
+  const sheet = (month: string, rows: Row[], request = randomUUID()) =>
+    one<{ n: number }>('select create_salary_sheet($1, $2, $3, $4, $5) as n', [request, month, section, '2026-05-31', JSON.stringify(rows)])
+  const slips = async (person: string) =>
+    (await db.query<{ entry_id: string; net: number; unpaid: number }>(
+      'select entry_id, net, unpaid from salary_list where person_id = $1 order by month', [person])).rows
+  const pay = (person: string, amount: number) => post([['2300', amount, person], ['1000', -amount]], { date: '2026-05-31' })
+
+  it('records salary, bonus and incentive, takes back an advance and pays in parts', async () => {
+    await as(ACCOUNTANT)
+    const worker = await newPerson('Worker', 'staff')
+    const director = await newPerson('Director', 'director')
+    await post([['1100', 500, worker], ['1000', -500]])
+    const request = randomUUID()
+    const rows = [{ person_id: worker, basic: 10000, bonus: 2000, incentive: 300, advance: 500 }, { person_id: director, basic: 50000 }]
+    expect((await sheet('2026-04-01', rows, request)).n).toBe(2)
+    expect((await sheet('2026-04-01', rows, request)).n).toBe(2) // retry
+    expect(await slips(worker)).toMatchObject([{ net: 11800, unpaid: 11800 }])
+    const codes = await db.query<{ code: string }>(
+      `select a.code from person_statement s join accounts a on a.id = s.account_id where s.person_id = $1 order by 1`, [director])
+    expect(codes.rows.map((r) => r.code)).toEqual(['2300', '5410'])
+
+    await sheet('2026-05-01', [{ person_id: worker, basic: 10000 }])
+    await pay(worker, 12000) // all of April and part of May
+    expect((await slips(worker)).map((s) => s.unpaid)).toEqual([0, 9800])
+    await expect(pay(worker, 9801)).rejects.toThrow(/more than what is owed/)
+  })
+
+  it('pays each month once, and allows a correction before payment', async () => {
+    const worker = await newPerson('Worker 2', 'staff')
+    await sheet('2026-04-01', [{ person_id: worker, basic: 100 }])
+    await expect(sheet('2026-04-01', [{ person_id: worker, basic: 100 }])).rejects.toThrow(/already has a salary/)
+    const [slip] = await slips(worker)
+    const paid = await pay(worker, 100)
+    await expect(cancelEntry(slip.entry_id)).rejects.toThrow(/cancel the payments first/)
+    await cancelEntry(paid)
+    await cancelEntry(slip.entry_id)
+    await sheet('2026-04-01', [{ person_id: worker, basic: 120 }])
+    expect(await slips(worker)).toMatchObject([{ net: 120, unpaid: 120 }])
+  })
+
+  it('refuses wrong rows and saves nothing of that sheet', async () => {
+    const worker = await newPerson('Worker 3', 'staff')
+    const other = await newPerson('Shop', 'supplier')
+    const good = { person_id: worker, basic: 100 }
+    await expect(sheet('2026-04-01', [good, { person_id: other, basic: 100 }])).rejects.toThrow(/right type/)
+    await expect(sheet('2026-04-01', [{ person_id: worker }])).rejects.toThrow(/enter a salary/)
+    await expect(sheet('2026-04-01', [{ person_id: worker, basic: 100, bonus: -5 }])).rejects.toThrow(/enter a salary/)
+    await expect(sheet('2026-04-01', [{ person_id: worker, basic: 100, advance: 101 }])).rejects.toThrow(/more than the salary/)
+    await expect(sheet('2026-04-01', [{ person_id: worker, basic: 100, advance: 50 }])).rejects.toThrow(/still has to return/)
+    await expect(sheet('2026-04-02', [good])).rejects.toThrow(/Choose a month/)
+    expect(await slips(worker)).toEqual([])
+  })
+})
+
+describe('meals', () => {
+  const saveMeals = (date: string, rows: [string, number][]) =>
+    db.query('select save_meals($1, $2, $3)', [date, section, JSON.stringify(rows.map(([person_id, meals]) => ({ person_id, meals })))])
+  const settle = async (company: number, request = randomUUID(), month = '2026-06-01') =>
+    (await one<{ id: string }>('select settle_meals($1, $2, $3, $4) as id', [request, section, month, company])).id
+  const deposit = async (person: string) =>
+    Number((await one<{ b: number }>(
+      'select coalesce(sum(credit - debit), 0) as b from person_balances where person_id = $1 and account_id = $2', [person, account['2400']])).b)
+
+  it('shares the bazar by meals, to the last paisa', async () => {
+    await as(ACCOUNTANT)
+    const people = [await newPerson('M1', 'staff'), await newPerson('M2', 'staff'), await newPerson('M3', 'staff')]
+    await post([['1000', 5000], ['2400', -5000, people[0]]], { date: '2026-06-01' })
+    const bazar = await post([['5500', 1100], ['1000', -1100]], { date: '2026-06-10' })
+    await saveMeals('2026-06-10', [[people[0], 2], [people[1], 1], [people[2], 0.5]])
+    await saveMeals('2026-06-10', [[people[0], 1], [people[1], 1], [people[2], 1]]) // corrected
+    await db.query('update people set active = false where id = $1', [people[2]]) // left the company, still charged
+
+    const request = randomUUID()
+    const id = await settle(100, request) // 1000 paisa over 3 meals
+    expect(await settle(100, request)).toBe(id)
+    const charged = (await db.query<{ charged: number }>(
+      `select charged from meal_month_people where month = '2026-06-01' and section_id = $1 order by charged desc`, [section])).rows
+    expect(charged.map((r) => r.charged)).toEqual([334, 333, 333])
+    expect((await deposit(people[0])) + (await deposit(people[1])) + (await deposit(people[2]))).toBe(4000)
+    expect(await one(`select cost, company_paid from meal_months where month = '2026-06-01' and section_id = $1`, [section]))
+      .toEqual({ cost: 1100, company_paid: 100 })
+
+    await expect(settle(100)).rejects.toThrow(/already settled/)
+    await expect(saveMeals('2026-06-11', [[people[0], 1]])).rejects.toThrow(/are settled/)
+    await expect(post([['5500', 50], ['1000', -50]], { date: '2026-06-20' })).rejects.toThrow(/are settled/)
+    await expect(cancelEntry(bazar)).rejects.toThrow(/are settled/)
+    await cancelEntry(id)
+    await expect(saveMeals('2026-06-11', [[people[0], 1]])).resolves.toBeTruthy()
+
+    await as(OWNER)
+    const log = await one<{ n: number }>(`select count(*)::int as n from audit_log where table_name = 'meal_days'`)
+    expect(log.n).toBe(2)
+  })
+
+  it('refuses bad counts and months that cannot be settled', async () => {
+    await as(ACCOUNTANT)
+    await expect(saveMeals('2026-07-01', [[staff, -1]])).rejects.toThrow(/Meals must be/)
+    await expect(saveMeals('2026-07-01', [[staff, 1.25]])).rejects.toThrow(/Meals must be/)
+    await expect(saveMeals('2999-01-01', [[staff, 1]])).rejects.toThrow(/future/)
+    await expect(settle(0, randomUUID(), '2026-07-01')).rejects.toThrow(/No meals/)
+    await expect(settle(0, randomUUID(), '2999-01-01')).rejects.toThrow(/after the month has ended/)
+    await expect(settle(99999)).rejects.toThrow(/less than the meal expense/)
+  })
+})
+
+describe('product costing', () => {
+  it('calculates the cost of one unit', async () => {
+    await as(ACCOUNTANT)
+    const row = await one(
+      `insert into product_costings (section_id, costing_date, product, quantity, purchase, transport, labour, packaging, overhead)
+       values ($1, '2026-05-01', 'Shirt', 3, 1000, 50, 20, 5, 25) returning total_cost, unit_cost`, [section])
+    expect(row).toEqual({ total_cost: 1100, unit_cost: 367 })
+  })
+})
+
+describe('staff login', () => {
+  it('sees only their own summary', async () => {
+    await db.exec('reset role')
+    const user = '00000000-0000-0000-0000-000000000004'
+    const worker = (await one<{ id: string }>(`select id from people where name = 'Worker'`)).id
+    await db.query('insert into auth.users values ($1)', [user])
+    await expect(db.query(`insert into profiles (user_id, full_name, role) values ($1, 'W', 'staff')`, [user])).rejects.toThrow(/profiles_staff_person/)
+    await db.query(`insert into profiles (user_id, full_name, role, person_id) values ($1, 'W', 'staff', $2)`, [user, worker])
+
+    await as(user)
+    const { s } = await one<{ s: { name: string; salary: { net: number }[]; advance: number } }>('select my_summary() as s')
+    expect(s).toMatchObject({ name: 'Worker', advance: 0 })
+    expect(s.salary.map((x) => x.net)).toEqual([10000, 11800])
+    for (const table of ['ledger', 'people', 'accounts', 'salary_list', 'salary_slips', 'meal_days', 'meal_months', 'meal_month_people',
+      'product_costings', 'loan_schedule', 'person_statement', 'bill_list', 'book_closings', 'audit_log']) {
+      expect((await db.query(`select * from ${table}`)).rows, table).toHaveLength(0)
+    }
+    expect((await db.query(`select * from account_totals('2026-01-01', '2026-12-31', null)`)).rows).toHaveLength(0)
+    expect((await db.query('select user_id from profiles')).rows).toEqual([{ user_id: user }])
+    await expect(post([['5200', 1], ['1000', -1]])).rejects.toThrow(/permission/)
+    await expect(db.query('select save_meals($1, $2, $3)', ['2026-05-01', section, '[]'])).rejects.toThrow(/permission/)
+    await expect(db.query('select close_books(null)')).rejects.toThrow(/Only the owner/)
+
+    await as(STRANGER)
+    expect(await one('select my_summary() as s')).toEqual({ s: null })
+    await as(null)
+    await expect(db.query('select my_summary()')).rejects.toThrow(/permission denied/)
+  })
+})
+
+describe('reports and month closing', () => {
+  it('separates what happened before and during the period', async () => {
+    await as(OWNER)
+    const { id } = await one<{ id: string }>(`insert into sections (name) values ('Reports') returning id`)
+    await post([['1000', 1000], ['4000', -1000]], { section: id, date: '2026-01-31' })
+    await post([['5200', 300], ['1000', -300]], { section: id, date: '2026-02-01' })
+    await post([['1000', 70], ['4000', -70]], { section: id, date: '2026-03-01' })
+    const cash = await one(`select before, debit, credit from account_totals('2026-02-01', '2026-02-28', $1) where account_id = $2`, [id, account['1000']])
+    expect(cash).toEqual({ before: 1000, debit: 0, credit: 300 })
+  })
+
+  it('protects a closed month until the owner reopens it', async () => {
+    await as(OWNER)
+    const lines: Line[] = [['5200', 100], ['1000', -100]]
+    const old = await post(lines, { date: '2026-02-10' })
+    await expect(db.query(`select close_books('2026-02-27')`)).rejects.toThrow(/last day/)
+    await expect(db.query(`select close_books('2999-01-31')`)).rejects.toThrow(/finished month/)
+    await db.query(`select close_books('2026-02-28')`)
+    await as(ACCOUNTANT)
+    await expect(db.query('select close_books(null)')).rejects.toThrow(/Only the owner/)
+    await expect(post(lines, { date: '2026-02-28' })).rejects.toThrow(/closed up to/)
+    await expect(cancelEntry(old)).rejects.toThrow(/closed month/)
+    await expect(post(lines, { date: '2026-03-01' })).resolves.toBeTruthy()
+    await as(OWNER)
+    await db.query('select close_books(null)')
+    await expect(cancelEntry(old)).resolves.toBeTruthy()
+  })
+})

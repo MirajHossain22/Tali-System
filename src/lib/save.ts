@@ -3,6 +3,8 @@ import { db, errorText } from './supabase'
 
 export type SaveResult = { ok: boolean; text: string }
 
+type Rpc = 'post_entry' | 'create_bill' | 'pay_bill' | 'create_salary_sheet' | 'settle_meals'
+
 /** Sends one money record to the database, safely: a double click or a retry never saves twice. */
 export function useSave() {
   const [busy, setBusy] = useState(false)
@@ -10,17 +12,18 @@ export function useSave() {
   const request = useRef<{ key: string; id: string }>(undefined)
   const sending = useRef(false)
 
-  async function save(rpc: 'post_entry' | 'create_bill' | 'pay_bill', args: object, done: string): Promise<boolean> {
+  /** `content` is everything the user entered; `send` receives an id that stays the same while it does. */
+  async function run(content: unknown, send: (id: string) => PromiseLike<{ error: unknown }>, done: string): Promise<boolean> {
     if (sending.current) return false
     // Same content keeps the same request id, so retrying after a lost connection cannot post twice.
-    const key = JSON.stringify([rpc, args])
+    const key = JSON.stringify(content)
     if (request.current?.key !== key) request.current = { key, id: crypto.randomUUID() }
 
     sending.current = true
     setBusy(true)
     setResult(undefined)
     try {
-      const { error } = await db().rpc(rpc, { p_request_id: request.current.id, ...args })
+      const { error } = await send(request.current.id)
       if (error) throw error
       request.current = undefined
       setResult({ ok: true, text: done })
@@ -41,7 +44,10 @@ export function useSave() {
     }
   }
 
-  return { busy, result, save, refuse: (text: string) => setResult({ ok: false, text }) }
+  const save = (rpc: Rpc, args: object, done: string) =>
+    run([rpc, args], (id) => db().rpc(rpc, { p_request_id: id, ...args }), done)
+
+  return { busy, result, save, run, refuse: (text: string) => setResult({ ok: false, text }) }
 }
 
 /** Asks for a reason and cancels an entry. Returns false when the user backs out. */

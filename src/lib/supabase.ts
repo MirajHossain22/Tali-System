@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js'
+import type { AccountTotal } from './types'
 
 const url = import.meta.env.VITE_SUPABASE_URL
 const key = import.meta.env.VITE_SUPABASE_ANON_KEY
@@ -43,6 +44,13 @@ export async function fetchLatest<T extends { entry_no: number }>(table: string,
     rows.push(...(data as T[]))
   }
   return rows
+}
+
+/** Movement of every account in a period; null means all sections. One row per account. */
+export async function fetchTotals(from: string, to: string, sectionId: string | null): Promise<AccountTotal[]> {
+  const { data, error } = await db().rpc('account_totals', { p_from: from, p_to: to, p_section_id: sectionId })
+  if (error) throw error
+  return data as AccountTotal[]
 }
 
 export const errorText = (error: unknown) =>

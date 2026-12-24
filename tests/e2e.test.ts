@@ -4,7 +4,7 @@ import { execSync } from 'node:child_process'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildLines, ENTRY_KINDS, type EntryKind } from '../src/lib/entries'
 import { today } from '../src/lib/money'
-import type { Account, AccountBalance, Bill, ExpenseDay, LedgerRow, Person, PersonBalance, Section } from '../src/lib/types'
+import type { Account, AccountBalance, Bill, ExpenseDay, Instalment, LedgerRow, Person, PersonBalance, Section } from '../src/lib/types'
 
 describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
   const run = Date.now()
@@ -14,6 +14,8 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
   let owner: SupabaseClient
   let accountant: SupabaseClient
   let stranger: SupabaseClient
+  let staffUser: SupabaseClient
+  let worker: Person
   let fetchAll: typeof import('../src/lib/supabase').fetchAll
   let section: Section
   let partner: Person
@@ -44,12 +46,12 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
     const options = { auth: { persistSession: false, autoRefreshToken: false } }
     const admin = createClient(url, value('SERVICE_ROLE_KEY'), options)
 
-    async function signedIn(name: string, role?: 'owner' | 'accountant') {
+    async function signedIn(name: string, role?: 'owner' | 'accountant' | 'staff', person_id?: string) {
       const email = `${name}-${run}@example.test`
       const created = await admin.auth.admin.createUser({ email, password, email_confirm: true })
       if (created.error) throw created.error
       if (role) {
-        const profile = await admin.from('profiles').insert({ user_id: created.data.user.id, full_name: name, role })
+        const profile = await admin.from('profiles').insert({ user_id: created.data.user.id, full_name: name, role, person_id })
         if (profile.error) throw profile.error
       }
       const client = createClient(url, anonKey, options)
@@ -76,6 +78,10 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
     const person = await accountant.from('people').insert({ name: `Partner ${run}`, kinds: ['partner'] }).select().single()
     if (person.error) throw person.error
     partner = person.data
+    const hired = await accountant.from('people').insert({ name: `Worker ${run}`, kinds: ['staff'] }).select().single()
+    if (hired.error) throw hired.error
+    worker = hired.data
+    staffUser = await signedIn('staff', 'staff', worker.id)
     accounts = await fetchAll<Account>('accounts', ['code'])
   }, 60_000)
 
@@ -177,6 +183,35 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
     expect(days).toEqual([{ entry_date: today(), section_id: section.id, total: 12_050 }])
   })
 
+  it('records a salary that only that person can see', async () => {
+    const month = `${today().slice(0, 7)}-01`
+    const args = {
+      p_request_id: crypto.randomUUID(), p_month: month, p_section_id: section.id, p_entry_date: today(),
+      p_rows: [{ person_id: worker.id, basic: 1_000_000, bonus: 0, incentive: 50_000, advance: 0 }],
+    }
+    expect((await accountant.rpc('create_salary_sheet', args)).error).toBeNull()
+    expect((await accountant.rpc('create_salary_sheet', args)).data).toBe(1) // retry
+
+    const mine = await staffUser.rpc('my_summary')
+    expect(mine.data).toMatchObject({ name: worker.name, salary: [{ month, net: 1_050_000, unpaid: 1_050_000 }] })
+    expect((await staffUser.from('profiles').select('full_name')).data).toEqual([{ full_name: 'staff' }])
+    expect((await staffUser.rpc('close_books', { p_through: null })).error).not.toBeNull()
+    expect((await staffUser.rpc('account_totals', { p_from: month, p_to: today(), p_section_id: null })).data).toEqual([])
+    expect((await stranger.rpc('my_summary')).data).toBeNull()
+  })
+
+  it('adds loan instalments once, even when retried', async () => {
+    const rows = [1, 2].map((n) => ({
+      id: crypto.randomUUID(), person_id: partner.id, kind: 'taken', due_date: `2027-0${n}-01`, amount: 35_000,
+    }))
+    for (let i = 0; i < 2; i++) {
+      const saved = await accountant.from('loan_instalments').upsert(rows, { onConflict: 'id', ignoreDuplicates: true })
+      expect(saved.error).toBeNull()
+    }
+    const plan = await fetchAll<Instalment>('loan_schedule', ['due_date'], (q) => q.eq('person_id', partner.id))
+    expect(plan.map((p) => p.unpaid)).toEqual([35_000, 35_000])
+  })
+
   it('refuses a future date with a database error code', async () => {
     const bad = { ...entry('investment', '3000', '1000', 100, partner.id), p_entry_date: '2999-01-01' }
     const result = await accountant.rpc('post_entry', bad)
@@ -200,8 +235,10 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
 
   it('gives nothing to outsiders', async () => {
     const visitor = createClient(url, anonKey)
-    for (const client of [stranger, visitor]) {
-      for (const table of ['profiles', 'sections', 'people', 'accounts', 'journal_entries', 'ledger', 'account_balances', 'person_balances', 'audit_log', 'bills', 'bill_items', 'bill_payments', 'bill_list', 'office_expense_days']) {
+    for (const client of [stranger, visitor, staffUser]) {
+      for (const table of ['profiles', 'sections', 'people', 'accounts', 'journal_entries', 'ledger', 'account_balances', 'person_balances', 'audit_log', 'bills', 'bill_items', 'bill_payments', 'bill_list', 'office_expense_days', 'loan_instalments', 'loan_schedule', 'salary_slips', 'salary_list', 'meal_days', 'meal_settlements', 'meal_months', 'meal_month_people', 'product_costings', 'person_statement', 'book_closings']) {
+        // Staff may read their own profile row, checked below.
+        if (client === staffUser && table === 'profiles') continue
         const { data } = await client.from(table).select('*').limit(1)
         expect(data ?? [], table).toEqual([])
       }

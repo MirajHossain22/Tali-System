@@ -32,7 +32,17 @@ insert into public.profiles (user_id, full_name, role)
 select id, 'Your Name', 'owner' from auth.users where email = 'you@company.com';
 ```
 
-Add an accountant the same way with `'accountant'`. A user without a profile sees nothing. To remove access, set `active = false` on the profile.
+Add an accountant the same way with `'accountant'`.
+
+For a staff login, first add the person in Setup, then link the login to them. Check that this adds exactly one row; two people with the same name need the person's id instead:
+
+```sql
+insert into public.profiles (user_id, full_name, role, person_id)
+select u.id, p.name, 'staff', p.id from auth.users u, public.people p
+where u.email = 'staff@company.com' and p.name = 'Exact Name';
+```
+
+A user without a profile sees nothing. To remove access, set `active = false` on the profile.
 
 ## Tests
 
@@ -58,7 +68,7 @@ Never put the `service_role` key in the app or in `.env`.
 
 ## Change the database
 
-Never edit a migration that has reached the live database. Add a new file with the next number (`0004_...sql`), add tests, run both test commands, then `npx supabase db push`.
+Never edit a migration that has reached the live database. Add a new file with the next number (`0008_...sql`), add tests, run both test commands, then `npx supabase db push`.
 
 ## Backup and restore
 
