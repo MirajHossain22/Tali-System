@@ -1,0 +1,59 @@
+# Tali System: requirements and sign-off
+
+## Purpose
+One record of Rtmart's money, used on Windows and Android, for all sections.
+
+## Users
+| Role | Can do |
+|---|---|
+| Owner | Everything, including sections and accounts. Changes to setup data are logged in the database (no screen yet) |
+| Accountant | Record and cancel entries, manage people |
+| Staff (planned) | See only their own meals and salary |
+
+## Money rules (built and tested)
+- Every entry says where money came from and where it went, and both sides are equal.
+- Saved entries cannot be edited or deleted. A mistake is cancelled with a reason; both records stay.
+- Pressing Save twice, or retrying after a lost connection without changing the entry, saves once.
+- Amounts are exact to the paisa. Future dates are refused.
+- Partner investment and loans are kept separate.
+- Balances are calculated from entries. Only the opening balances are typed, and each is accepted once per section, account and person.
+
+## Delivery plan
+| Phase | Content | Status |
+|---|---|---|
+| 1 | Login, sections, people, accounts, opening balances, entries, ledger, balances | Built, tested on a test system |
+| 2 | Purchase with items and supplier dues, daily expense shortcuts, bills with due dates | Not started |
+| 3 | Partner profile, loan schedules, profit share | Not started |
+| 4 | Salary sheet, festival bonus, incentive, director remuneration | Not started |
+| 5 | Meal management, product costing | Not started |
+| 6 | Date-range reports, Excel/PDF export, month closing | Not started |
+
+In phase 1, salary, expenses, purchases, loans and investment can already be recorded as money entries. The detailed screens come in later phases.
+
+## Please confirm
+| # | Assumption used now | Answer |
+|---|---|---|
+| 1 | Sales are recorded as income totals; there is no point-of-sale or stock system | |
+| 2 | Internet is available wherever entries are made | |
+| 3 | Partners are company-wide; each entry belongs to one section | |
+| 4 | Cash, bank and bKash are shared accounts, so a single section's cash figure can be negative | |
+| 5 | The app is in English, amounts in taka with lakh grouping | |
+| 6 | Real names of the two sections (now "Section 1" and "Section 2") | |
+| 7 | Accountant may cancel entries without owner approval | |
+| 8 | Festival bonus is what was meant by "feasible bonus" | |
+| 9 | Rules for bonus, incentive, profit share, meal rate and costing overhead | |
+
+## Before real use
+1. Confirm the table above.
+2. Have an accountant check the account list and ten sample transactions.
+3. Enter opening balances (New entry, then the three "Opening balance" choices) for cash, bank, bKash, dues, loans and each partner's investment. Match them with the current books.
+4. Run beside the current method for one full month and reconcile.
+5. Practise restoring a backup.
+
+## Known limits
+- No entry can be saved without internet.
+- The system does not stop cash or a loan balance from going below zero.
+- There is no month closing yet: an entry can be dated in an earlier month.
+- Opening balances are entered one at a time, each under one section.
+
+Approved by: ______________  Date: ______________

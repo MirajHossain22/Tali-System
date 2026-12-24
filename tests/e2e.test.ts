@@ -1,0 +1,164 @@
+// End to end against local Supabase: `npx supabase start`, then `npm run test:e2e`.
+import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { execSync } from 'node:child_process'
+import { beforeAll, describe, expect, it, vi } from 'vitest'
+import { buildLines, ENTRY_KINDS, type EntryKind } from '../src/lib/entries'
+import { today } from '../src/lib/money'
+import type { Account, AccountBalance, LedgerRow, Person, PersonBalance, Section } from '../src/lib/types'
+
+describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
+  const run = Date.now()
+  const password = `Test-${crypto.randomUUID()}`
+  let url: string
+  let anonKey: string
+  let owner: SupabaseClient
+  let accountant: SupabaseClient
+  let stranger: SupabaseClient
+  let fetchAll: typeof import('../src/lib/supabase').fetchAll
+  let section: Section
+  let partner: Person
+  let accounts: Account[]
+
+  const account = (code: string) => accounts.find((a) => a.code === code)!
+
+  function entry(kind: EntryKind, from: string, to: string, paisa: number, personId = '') {
+    expect(ENTRY_KINDS[kind].credit(account(from))).toBe(true)
+    expect(ENTRY_KINDS[kind].debit(account(to))).toBe(true)
+    return {
+      p_request_id: crypto.randomUUID(),
+      p_entry_date: today(),
+      p_section_id: section.id,
+      p_memo: `${kind} ${run}`,
+      p_lines: buildLines(account(to), account(from), paisa, personId),
+    }
+  }
+
+  beforeAll(async () => {
+    const status = execSync('npx supabase status -o env', { encoding: 'utf8' })
+    const value = (name: string) => status.match(new RegExp(`^${name}="?([^"\\r\\n]+)`, 'm'))![1]
+    url = value('API_URL')
+    anonKey = value('ANON_KEY')
+    // This test writes data, so it must never reach a real project.
+    expect(new URL(url).hostname).toBe('127.0.0.1')
+
+    const options = { auth: { persistSession: false, autoRefreshToken: false } }
+    const admin = createClient(url, value('SERVICE_ROLE_KEY'), options)
+
+    async function signedIn(name: string, role?: 'owner' | 'accountant') {
+      const email = `${name}-${run}@example.test`
+      const created = await admin.auth.admin.createUser({ email, password, email_confirm: true })
+      if (created.error) throw created.error
+      if (role) {
+        const profile = await admin.from('profiles').insert({ user_id: created.data.user.id, full_name: name, role })
+        if (profile.error) throw profile.error
+      }
+      const client = createClient(url, anonKey, options)
+      const login = await client.auth.signInWithPassword({ email, password })
+      if (login.error) throw login.error
+      return client
+    }
+
+    owner = await signedIn('owner', 'owner')
+    accountant = await signedIn('accountant', 'accountant')
+    stranger = await signedIn('stranger')
+
+    // Use the app's own pagination helper, pointed at the local server.
+    vi.stubEnv('VITE_SUPABASE_URL', url)
+    vi.stubEnv('VITE_SUPABASE_ANON_KEY', anonKey)
+    const app = await import('../src/lib/supabase')
+    const login = await app.db().auth.signInWithPassword({ email: `owner-${run}@example.test`, password })
+    if (login.error) throw login.error
+    fetchAll = app.fetchAll
+
+    const added = await owner.from('sections').insert({ name: `E2E ${run}` }).select().single()
+    if (added.error) throw added.error
+    section = added.data
+    const person = await accountant.from('people').insert({ name: `Partner ${run}`, kinds: ['partner'] }).select().single()
+    if (person.error) throw person.error
+    partner = person.data
+    accounts = await fetchAll<Account>('accounts', ['code'])
+  }, 60_000)
+
+  it('posts, retries safely, totals and cancels', async () => {
+    const invest = entry('investment', '3000', '1000', 500_000, partner.id)
+    const first = await accountant.rpc('post_entry', invest)
+    expect(first.error).toBeNull()
+    const retry = await accountant.rpc('post_entry', invest)
+    expect(retry.data).toBe(first.data)
+
+    const spend = await accountant.rpc('post_entry', entry('loan_taken', '2100', '1010', 200_000, partner.id))
+    expect(spend.error).toBeNull()
+
+    const totals = async () => (await fetchAll<AccountBalance>('account_balances', ['section_id', 'account_id']))
+      .filter((b) => b.section_id === section.id)
+    const net = async (code: string) => {
+      const row = (await totals()).find((b) => b.account_id === account(code).id)
+      return row ? row.debit - row.credit : 0
+    }
+    expect(await net('1000')).toBe(500_000)
+    expect(await net('2100')).toBe(-200_000)
+
+    const cancel = await accountant.rpc('reverse_entry', { p_entry_id: spend.data, p_reason: 'wrong amount' })
+    expect(cancel.error).toBeNull()
+    expect(await net('2100')).toBe(0)
+    const again = await accountant.rpc('reverse_entry', { p_entry_id: spend.data, p_reason: 'again' })
+    expect(again.error?.message).toContain('already cancelled')
+
+    const ledger = await accountant.from('ledger').select('*').eq('section_id', section.id).order('entry_no', { ascending: false })
+    expect(ledger.error).toBeNull()
+    const rows = ledger.data as LedgerRow[]
+    expect(rows).toHaveLength(3)
+    expect(rows[0].reverses_no).toBe(rows[1].entry_no)
+    expect(rows[1].reversed_by_no).toBe(rows[0].entry_no)
+    expect(rows[2].created_by_name).toBe('accountant')
+
+    const people = await fetchAll<PersonBalance>('person_balances', ['person_id', 'account_id'])
+    expect(people.filter((b) => b.person_id === partner.id)).toEqual([
+      { person_id: partner.id, account_id: account('3000').id, debit: 0, credit: 500_000 },
+    ])
+  })
+
+  it('takes each opening balance once', async () => {
+    const loan = () => accountant.rpc('post_entry', entry('opening_owe', '2100', '3900', 70_000, partner.id))
+    expect((await loan()).error).toBeNull()
+    expect((await loan()).error?.message).toContain('already entered')
+    expect((await accountant.rpc('post_entry', entry('opening_have', '3900', '1000', 90_000))).error).toBeNull()
+
+    const people = await fetchAll<PersonBalance>('person_balances', ['person_id', 'account_id'])
+    expect(people.find((b) => b.person_id === partner.id && b.account_id === account('2100').id)?.credit).toBe(70_000)
+  })
+
+  it('refuses a future date with a database error code', async () => {
+    const bad = { ...entry('investment', '3000', '1000', 100, partner.id), p_entry_date: '2999-01-01' }
+    const result = await accountant.rpc('post_entry', bad)
+    expect(result.error?.message).toContain('future')
+    expect(result.error?.code).toBeTruthy()
+  })
+
+  it('does not let anyone edit or add ledger rows directly', async () => {
+    for (const client of [owner, accountant]) {
+      expect((await client.from('journal_lines').update({ amount: 1 }).neq('amount', 0)).error).not.toBeNull()
+      expect((await client.from('journal_entries').delete().neq('memo', '')).error).not.toBeNull()
+      expect((await client.from('journal_entries').insert({ memo: 'x' })).error).not.toBeNull()
+    }
+  })
+
+  it('limits the accountant', async () => {
+    expect((await accountant.from('sections').insert({ name: `No ${run}` })).error).not.toBeNull()
+    expect((await accountant.from('profiles').update({ role: 'owner' }).neq('full_name', '')).error).not.toBeNull()
+    expect((await owner.from('accounts').update({ type: 'income' }).eq('code', '1000')).error).not.toBeNull()
+  })
+
+  it('gives nothing to outsiders', async () => {
+    const visitor = createClient(url, anonKey)
+    for (const client of [stranger, visitor]) {
+      for (const table of ['profiles', 'sections', 'people', 'accounts', 'journal_entries', 'ledger', 'account_balances', 'person_balances', 'audit_log']) {
+        const { data } = await client.from(table).select('*').limit(1)
+        expect(data ?? [], table).toEqual([])
+      }
+      const post = await client.rpc('post_entry', entry('investment', '3000', '1000', 100, partner.id))
+      expect(post.error).not.toBeNull()
+    }
+    expect((await visitor.auth.signUp({ email: `new-${run}@example.test`, password })).error).not.toBeNull()
+  })
+})
