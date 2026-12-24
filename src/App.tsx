@@ -6,6 +6,7 @@ import Balances from './screens/Balances'
 import Bills from './screens/Bills'
 import Costing from './screens/Costing'
 import Daily from './screens/Daily'
+import Dashboard from './screens/Dashboard'
 import History from './screens/History'
 import Ledger from './screens/Ledger'
 import Meals from './screens/Meals'
@@ -80,14 +81,14 @@ function Login() {
 }
 
 const TABS = [
-  'New entry', 'Daily expense', 'Bills', 'Salary', 'Meals', 'People', 'Profit share', 'Costing',
+  'Dashboard', 'New entry', 'Daily expense', 'Bills', 'Salary', 'Meals', 'People', 'Profit share', 'Costing',
   'Ledger', 'Balances', 'Reports', 'History', 'Setup',
 ] as const
 
 function Workspace({ userId }: { userId: string }) {
   const [profile, setProfile] = useState<Profile | null>()
   const [master, setMaster] = useState<Master>()
-  const [tab, setTab] = useState<(typeof TABS)[number]>('New entry')
+  const [tab, setTab] = useState<(typeof TABS)[number]>('Dashboard')
   const [error, setError] = useState('')
 
   const reload = useCallback(async () => {
@@ -167,6 +168,7 @@ function Workspace({ userId }: { userId: string }) {
         </select>
       </label>
       {error && <p role="alert" className="error">{error}</p>}
+      {tab === 'Dashboard' && <Dashboard master={master} open={setTab} />}
       {tab === 'New entry' && <NewEntry master={master} />}
       {tab === 'Daily expense' && <Daily master={master} />}
       {tab === 'Bills' && <Bills master={master} />}

@@ -15,7 +15,8 @@ export function parseTaka(text: string): number | null {
 
 const format = new Intl.NumberFormat('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
-export const formatTaka = (paisa: number) => format.format(paisa / 100)
+// Adding 0 turns -0 into 0, which would otherwise print as "-0.00".
+export const formatTaka = (paisa: number) => format.format(paisa / 100 + 0)
 
 /** Today in Bangladesh as YYYY-MM-DD, whatever the device time zone is. */
 export const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Dhaka' }).format(new Date())

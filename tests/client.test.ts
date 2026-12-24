@@ -4,7 +4,7 @@ import { itemAmount, parseQuantity } from '../src/lib/bills'
 import { toCsv } from '../src/lib/csv'
 import { addMonths, monthEnd } from '../src/lib/dates'
 import { splitAmount } from '../src/lib/share'
-import { parseTaka, today } from '../src/lib/money'
+import { formatTaka, parseTaka, today } from '../src/lib/money'
 import type { Account } from '../src/lib/types'
 
 describe('parseTaka', () => {
@@ -58,6 +58,8 @@ describe('csv', () => {
     expect(toCsv([['a,b', 'say "hi"', '=1+1', -5, null]])).toBe(`"a,b","say ""hi""",'=1+1,-5,`)
   })
 })
+
+it('never prints a negative zero', () => expect(formatTaka(-0)).toBe('0.00'))
 
 describe('entries', () => {
   const account = (code: string, requires_person = false): Account => ({

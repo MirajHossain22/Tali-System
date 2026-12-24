@@ -34,7 +34,7 @@ One record of Rtmart's money, used on Windows and Android, for all sections.
 | 3 | Partner profile, loan schedules, profit share | Built, tested on a test system |
 | 4 | Salary sheet, festival bonus, incentive, director remuneration | Built, tested on a test system |
 | 5 | Meal management, product costing, staff login | Built, tested on a test system |
-| 6 | Date-range reports, Excel (CSV) and PDF export, month closing, change history | Built, tested on a test system |
+| 6 | Dashboard, date-range reports, Excel (CSV) and PDF export, month closing, change history | Built, tested on a test system |
 
 Purchases, rent, electricity and internet are all recorded in **Bills**. Tea, sugar, tissue and other small spending go in **Daily expense**. Investment, loans, advances, meal deposits and meal bazar are recorded with **New entry**.
 
