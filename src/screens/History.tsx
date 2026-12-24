@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { db } from '../lib/supabase'
+import { Problem } from '../lib/fields'
 import { useLoad } from '../lib/useLoad'
 
 type Change = {
@@ -16,6 +17,7 @@ const PAGE = 50
 const TABLES: Record<string, string> = {
   profiles: 'User access', sections: 'Section', people: 'Person', accounts: 'Account',
   loan_instalments: 'Loan instalment', meal_days: 'Meal count', product_costings: 'Product costing',
+  products: 'Product', company: 'Company',
 }
 const show = (value: unknown) => (Array.isArray(value) ? value.join(', ') : String(value ?? 'empty'))
 
@@ -36,9 +38,9 @@ export default function History() {
       rows.push(...(older.data as Change[]))
     }
     return { rows, users: new Map(users.data.map((u) => [u.user_id as string, u.full_name as string])) }
-  }, [pages])
+  }, [], pages)
 
-  if (error) return <p role="alert" className="error">{error} <button onClick={load}>Retry</button></p>
+  if (error) return <Problem error={error} retry={load} />
   if (!data) return <p>Loading…</p>
   return (
     <section>
@@ -59,7 +61,7 @@ export default function History() {
                     {TABLES[row.table_name] ?? row.table_name}{' '}
                     {show(row.new_row.name ?? row.new_row.full_name ?? row.new_row.product ?? row.new_row.meal_date ?? row.new_row.due_date ?? '')}
                   </strong>
-                  {row.action === 'INSERT' ? ' added' : fields.map((k) => (
+                  {row.action === 'INSERT' ? ' added' : row.action === 'PASSWORD' ? ' got a new password' : fields.map((k) => (
                     <div key={k}><small>{k}: {show(row.old_row?.[k])} → {show(row.new_row[k])}</small></div>
                   ))}
                 </td>

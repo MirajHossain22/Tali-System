@@ -1,71 +1,10 @@
-// Runs the real migration on an in-process Postgres with a minimal stand-in for Supabase auth.
-import { PGlite } from '@electric-sql/pglite'
 import { randomUUID } from 'node:crypto'
-import { readdirSync, readFileSync } from 'node:fs'
 import { beforeAll, describe, expect, it } from 'vitest'
+import {
+  account, ACCOUNTANT, as, cancelEntry, db, type Line, newPerson, one, OWNER, partner, post, section, setup, staff, STRANGER,
+} from './pg'
 
-const OWNER = '00000000-0000-0000-0000-000000000001'
-const ACCOUNTANT = '00000000-0000-0000-0000-000000000002'
-const STRANGER = '00000000-0000-0000-0000-000000000003'
-
-const db = new PGlite()
-const account: Record<string, string> = {}
-let section: string
-let partner: string
-let staff: string
-
-async function as(user: string | null) {
-  await db.exec('reset role')
-  await db.query(`select set_config('request.jwt.claim.sub', $1, false)`, [user ?? ''])
-  await db.exec(`set role ${user ? 'authenticated' : 'anon'}`)
-}
-
-async function one<T>(sql: string, params: unknown[] = []) {
-  return (await db.query<T>(sql, params)).rows[0]
-}
-
-type Line = [code: string, amount: number, person?: string]
-
-async function post(lines: Line[], over: { request?: string; date?: string; memo?: string; section?: string } = {}) {
-  const json = lines.map(([code, amount, person]) => ({ account_id: account[code], amount, person_id: person ?? null }))
-  const row = await one<{ id: string }>('select post_entry($1, $2, $3, $4, $5) as id', [
-    over.request ?? randomUUID(),
-    over.date ?? '2026-01-15',
-    over.section ?? section,
-    over.memo ?? 'test',
-    JSON.stringify(json),
-  ])
-  return row.id
-}
-
-beforeAll(async () => {
-  await db.exec(`
-    create role anon nologin;
-    create role authenticated nologin;
-    create schema auth;
-    create table auth.users (id uuid primary key);
-    create function auth.uid() returns uuid language sql stable as
-      $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
-    grant usage on schema auth, public to anon, authenticated;
-    grant execute on function auth.uid() to anon, authenticated;
-    -- Supabase grants everything by default; the migration has to take it back.
-    alter default privileges in schema public grant all on tables to anon, authenticated;
-    alter default privileges in schema public grant execute on functions to anon, authenticated;
-  `)
-  const migrations = new URL('../supabase/migrations/', import.meta.url)
-  for (const file of readdirSync(migrations).sort()) await db.exec(readFileSync(new URL(file, migrations), 'utf8'))
-  await db.exec(`
-    insert into auth.users values ('${OWNER}'), ('${ACCOUNTANT}'), ('${STRANGER}');
-    insert into profiles (user_id, full_name, role) values
-      ('${OWNER}', 'Owner', 'owner'), ('${ACCOUNTANT}', 'Accountant', 'accountant');
-  `)
-  for (const a of (await db.query<{ code: string; id: string }>('select code, id from accounts')).rows) {
-    account[a.code] = a.id
-  }
-  section = (await one<{ id: string }>(`select id from sections where name = 'Section 1'`)).id
-  partner = (await one<{ id: string }>(`insert into people (name, kinds) values ('P', '{partner}') returning id`)).id
-  staff = (await one<{ id: string }>(`insert into people (name, kinds) values ('S', '{staff}') returning id`)).id
-})
+beforeAll(setup)
 
 describe('posting', () => {
   it('posts a balanced entry', async () => {
@@ -360,9 +299,6 @@ describe('cancelling and totals', () => {
   })
 })
 
-const cancelEntry = (entry: string) => db.query('select reverse_entry($1, $2)', [entry, 'mistake'])
-const newPerson = async (name: string, ...kinds: string[]) =>
-  (await one<{ id: string }>('insert into people (name, kinds) values ($1, $2) returning id', [name, kinds])).id
 
 describe('loan instalments', () => {
   it('follows the real loan balance, earliest instalment first', async () => {

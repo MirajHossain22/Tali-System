@@ -1,4 +1,4 @@
-// End to end against local Supabase: `npx supabase start`, then `npm run test:e2e`.
+// End to end against a local Supabase of its own (tests/stack.mjs): `npm run test:e2e`.
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { execSync } from 'node:child_process'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
@@ -36,15 +36,15 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
   }
 
   beforeAll(async () => {
-    const status = execSync('npx supabase status -o env', { encoding: 'utf8' })
+    const status = execSync('npx supabase status -o env --workdir .test-stack', { encoding: 'utf8' })
     const value = (name: string) => status.match(new RegExp(`^${name}="?([^"\\r\\n]+)`, 'm'))![1]
     url = value('API_URL')
-    anonKey = value('ANON_KEY')
+    anonKey = value('PUBLISHABLE_KEY')
     // This test writes data, so it must never reach a real project.
     expect(new URL(url).hostname).toBe('127.0.0.1')
 
     const options = { auth: { persistSession: false, autoRefreshToken: false } }
-    const admin = createClient(url, value('SERVICE_ROLE_KEY'), options)
+    const admin = createClient(url, value('SECRET_KEY'), options)
 
     async function signedIn(name: string, role?: 'owner' | 'accountant' | 'staff', person_id?: string) {
       const email = `${name}-${run}@example.test`
@@ -229,14 +229,106 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
 
   it('limits the accountant', async () => {
     expect((await accountant.from('sections').insert({ name: `No ${run}` })).error).not.toBeNull()
-    expect((await accountant.from('profiles').update({ role: 'owner' }).neq('full_name', '')).error).not.toBeNull()
+    // Changing a user is silently refused: it matches no rows. So look at what is stored, not at the error.
+    const roles = async () => (await owner.from('profiles').select('user_id, full_name, role, active').order('user_id')).data
+    const before = await roles()
+    for (const client of [accountant, staffUser, stranger]) {
+      expect((await client.from('profiles').update({ role: 'owner' }).neq('full_name', '').select()).data ?? []).toEqual([])
+      expect((await client.from('profiles').update({ active: false }).neq('full_name', '').select()).data ?? []).toEqual([])
+    }
+    expect(await roles()).toEqual(before)
     expect((await owner.from('accounts').update({ type: 'income' }).eq('code', '1000')).error).not.toBeNull()
+  })
+
+  it('lets only an owner create logins and reset passwords', async () => {
+    const email = `new-user-${run}@tali.internal`
+    const manage = (client: SupabaseClient, body: object) => client.functions.invoke('manage-users', { body })
+    const problem = async (response: { error: { context: Response } | null }) => (await response.error!.context.json()).error as string
+    const login = (password: string) =>
+      createClient(url, anonKey, { auth: { persistSession: false } }).auth.signInWithPassword({ email, password })
+    const create = { action: 'create', email, password: 'first-password', full_name: 'New User', role: 'accountant', person_id: null }
+
+    for (const client of [accountant, staffUser, stranger]) expect(await problem(await manage(client, create))).toContain('Only the owner')
+    const visitor = await manage(createClient(url, anonKey), create)
+    expect(visitor.error!.context.status).toBe(401)
+
+    expect(await problem(await manage(owner, { ...create, password: 'short' }))).toContain('10 characters')
+    // Refused by the database, so no login may stay behind: the same email works afterwards.
+    expect(await problem(await manage(owner, { ...create, role: 'staff' }))).toContain('profiles_staff_person')
+    const made = await manage(owner, create)
+    expect(made.error).toBeNull()
+    expect(await problem(await manage(owner, create))).toMatch(/already/)
+
+    const first = await login('first-password')
+    expect(first.data.user?.user_metadata.must_change_password).toBe(true)
+    const users = (await owner.rpc('list_users')).data as { email: string; role: string; last_sign_in_at: string | null }[]
+    expect(users.find((u) => u.email === email)).toMatchObject({ role: 'accountant', last_sign_in_at: expect.any(String) })
+
+    const reset = { action: 'reset_password', user_id: made.data.user_id, password: 'second-password' }
+    expect(await problem(await manage(accountant, reset))).toContain('Only the owner')
+    expect((await manage(owner, reset)).error).toBeNull()
+    expect((await login('first-password')).error).not.toBeNull()
+    expect((await login('second-password')).error).toBeNull()
+    const log = await owner.from('audit_log').select('action, changed_by').eq('row_id', made.data.user_id).order('id')
+    expect(log.data!.map((l) => l.action)).toEqual(['INSERT', 'PASSWORD'])
+    expect(log.data!.every((l) => l.changed_by)).toBe(true)
+
+    // Taking access away works at once, also for someone who is still signed in.
+    const session = createClient(url, anonKey, { auth: { persistSession: false } })
+    await session.auth.signInWithPassword({ email, password: 'second-password' })
+    expect((await session.from('accounts').select('code').limit(1)).data).toHaveLength(1)
+    expect((await owner.from('profiles').update({ active: false }).eq('user_id', made.data.user_id)).error).toBeNull()
+    expect((await session.from('accounts').select('code').limit(1)).data).toEqual([])
+  }, 60_000) // the first call starts the function, which downloads its package
+
+  it('buys, sells and never sells the same goods twice', async () => {
+    const product = (await accountant.from('products').insert({ name: `Rice ${run}`, unit: 'kg', sale_price: 8000 }).select().single()).data!
+    const supplier = (await accountant.from('people').insert({ name: `Mill ${run}`, kinds: ['supplier'] }).select().single()).data!
+    const customer = (await accountant.from('people').insert({ name: `Customer ${run}`, kinds: ['customer'] }).select().single()).data!
+    const bill = await accountant.rpc('create_bill', {
+      p_request_id: crypto.randomUUID(), p_bill_date: today(), p_section_id: section.id, p_supplier_id: supplier.id, p_bill_ref: null,
+      p_due_date: null, p_items: [{ product_id: product.id, quantity: '10', unit_price: 5000 }], p_paid: 0, p_money_account_id: null,
+    })
+    expect(bill.error).toBeNull()
+
+    const sell = (client: SupabaseClient, quantity: string, received: number) => client.rpc('create_sale', {
+      p_request_id: crypto.randomUUID(), p_sale_date: today(), p_section_id: section.id, p_customer_id: customer.id, p_due_date: null,
+      p_items: [{ product_id: product.id, quantity, unit_price: 8000 }], p_discount: 0,
+      p_payments: received ? [{ account_id: account('1000').id, amount: received }] : [],
+    })
+    const both = await Promise.all([sell(owner, '7', 56_000), sell(accountant, '7', 56_000)])
+    expect(both.filter((r) => r.error === null)).toHaveLength(1)
+    expect(both.find((r) => r.error)!.error!.message).toContain('Only 3 kg')
+
+    const credit = await sell(accountant, '3', 0)
+    const receive = (client: SupabaseClient) => client.rpc('receive_payment', {
+      p_request_id: crypto.randomUUID(), p_sale_id: credit.data, p_entry_date: today(), p_money_account_id: account('1010').id, p_amount: 24_000,
+    })
+    const collected = await Promise.all([receive(owner), receive(accountant)])
+    expect(collected.filter((r) => r.error === null)).toHaveLength(1)
+
+    const row = (await accountant.from('sale_list').select('*').eq('id', credit.data).single()).data!
+    expect(row).toMatchObject({ total: 24_000, received: 24_000, remaining: 0, cost: 15_000 })
+    expect((await accountant.from('product_stock').select('quantity, value').eq('product_id', product.id).single()).data).toEqual({ quantity: 0, value: 0 })
+    const report = await accountant.rpc('product_sales', { p_from: today(), p_to: today(), p_section_id: section.id })
+    expect(report.data).toEqual([{ product_id: product.id, quantity: 10, amount: 80_000, cost: 50_000 }])
+
+    // Cancelling the purchase and selling the goods at the same moment: never both.
+    const again = await accountant.rpc('create_bill', {
+      p_request_id: crypto.randomUUID(), p_bill_date: today(), p_section_id: section.id, p_supplier_id: supplier.id, p_bill_ref: null,
+      p_due_date: null, p_items: [{ product_id: product.id, quantity: '5', unit_price: 5000 }], p_paid: 0, p_money_account_id: null,
+    })
+    const entry = (await accountant.from('bills').select('entry_id').eq('id', again.data).single()).data!.entry_id
+    const race = await Promise.all([owner.rpc('reverse_entry', { p_entry_id: entry, p_reason: 'race' }), sell(accountant, '5', 0)])
+    expect(race.filter((r) => r.error === null)).toHaveLength(1)
+    const left = (await accountant.from('product_stock').select('quantity, value').eq('product_id', product.id).maybeSingle()).data
+    expect(left ?? { quantity: 0, value: 0 }).toEqual({ quantity: 0, value: 0 })
   })
 
   it('gives nothing to outsiders', async () => {
     const visitor = createClient(url, anonKey)
     for (const client of [stranger, visitor, staffUser]) {
-      for (const table of ['profiles', 'sections', 'people', 'accounts', 'journal_entries', 'ledger', 'account_balances', 'person_balances', 'audit_log', 'bills', 'bill_items', 'bill_payments', 'bill_list', 'office_expense_days', 'loan_instalments', 'loan_schedule', 'salary_slips', 'salary_list', 'meal_days', 'meal_settlements', 'meal_months', 'meal_month_people', 'product_costings', 'person_statement', 'book_closings']) {
+      for (const table of ['profiles', 'sections', 'people', 'accounts', 'journal_entries', 'ledger', 'account_balances', 'person_balances', 'audit_log', 'bills', 'bill_items', 'bill_payments', 'bill_list', 'office_expense_days', 'loan_instalments', 'loan_schedule', 'salary_slips', 'salary_list', 'meal_days', 'meal_settlements', 'meal_months', 'meal_month_people', 'product_costings', 'person_statement', 'book_closings', 'company', 'products', 'stock_moves', 'live_stock_moves', 'product_stock', 'sales', 'sale_items', 'sale_receipts', 'sale_list', 'account_statement']) {
         // Staff may read their own profile row, checked below.
         if (client === staffUser && table === 'profiles') continue
         const { data } = await client.from(table).select('*').limit(1)
@@ -244,6 +336,8 @@ describe.skipIf(import.meta.env.MODE !== 'e2e')('real Supabase API', () => {
       }
       const post = await client.rpc('post_entry', entry('investment', '3000', '1000', 100, partner.id))
       expect(post.error).not.toBeNull()
+      expect((await client.rpc('list_users')).data ?? []).toEqual([])
+      expect((await client.from('stock_counts').select('*')).error).not.toBeNull()
     }
     expect((await visitor.auth.signUp({ email: `new-${run}@example.test`, password })).error).not.toBeNull()
   })

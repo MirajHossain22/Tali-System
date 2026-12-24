@@ -1,7 +1,9 @@
 import { type FormEvent, useState } from 'react'
-import { addMonths, monthStart } from '../lib/dates'
-import { Choose, nameOf, Result } from '../lib/fields'
-import { formatTaka, parseTaka, today } from '../lib/money'
+import { addMonths, monthStart, showDate, showMonth } from '../lib/dates'
+import { Choose, nameOf, Problem, Result } from '../lib/fields'
+import { formatTaka, latinDigits, parseTaka, today } from '../lib/money'
+import { useRemembered } from '../lib/remember'
+import { link } from '../lib/route'
 import { cancelEntry, useSave } from '../lib/save'
 import { db, errorText, fetchAll } from '../lib/supabase'
 import type { Master, MealDay, MealMonth, MealPerson, PersonBalance } from '../lib/types'
@@ -12,7 +14,7 @@ const EATS = ['staff', 'director', 'partner']
 export default function Meals({ master }: { master: Master }) {
   const sections = master.sections.filter((s) => s.active)
   const [date, setDate] = useState(today)
-  const [sectionId, setSectionId] = useState(sections.length === 1 ? sections[0].id : '')
+  const [sectionId, setSectionId] = useRemembered('section', sections)
 
   const { data, error, load, setError } = useLoad(async () => {
     if (!date || !sectionId) return
@@ -29,7 +31,7 @@ export default function Meals({ master }: { master: Master }) {
 
   async function cancelSettlement(id: string) {
     try {
-      if (await cancelEntry(id, `the meal settlement of ${date.slice(0, 7)}`)) await load()
+      if (await cancelEntry(id, `the meal settlement of ${showMonth(date)}`)) await load()
     } catch (e) {
       setError(errorText(e))
     }
@@ -45,29 +47,32 @@ export default function Meals({ master }: { master: Master }) {
 
   return (
     <section>
-      <div className="narrow fields">
+      <div className="filters">
         <label>
           Date
           <input type="date" value={date} max={today()} onChange={(e) => setDate(e.target.value)} required />
         </label>
         <Choose label="Section" value={sectionId} list={sections} set={setSectionId} />
       </div>
-      {error && <p role="alert" className="error">{error} <button onClick={load}>Retry</button></p>}
+      <Problem error={error} retry={load} />
       {!sectionId || !date ? <p>Choose a date and section.</p> : !data ? !error && <p>Loading…</p> : (
         <>
           {settled
-            ? <p>Meals for {date.slice(0, 7)} are settled and can no longer be changed.</p>
+            ? <p>Meals for {showMonth(date)} are settled and can no longer be changed.</p>
             : <DayForm key={date + sectionId} date={date} sectionId={sectionId} people={eaters} days={data.days} done={load} />}
 
-          <h2>Month {date.slice(0, 7)}</h2>
+          <h2>{showMonth(date)}</h2>
           <p>
             Bazar ৳{formatTaka(month?.cost ?? 0)}
             {settled && ` · company paid ৳${formatTaka(month?.company_paid ?? 0)}`}
             {' '}· {month?.meals ?? 0} meals · <strong>one meal ৳{formatTaka(rate)}</strong>
           </p>
-          <small>Record bazar with New entry → "Expense (paid now)" → Meal Expense, and deposits with "Meal deposit received".</small>
+          <p className="chips">
+            <a className="button plain" href={link('entry', { kind: 'expense', to: '5500' })}>+ Bazar</a>
+            <a className="button plain" href={link('entry', { kind: 'meal_deposit' })}>+ Meal deposit</a>
+          </p>
           {members.length > 0 && (
-            <table>
+            <table className="stack">
               <thead>
                 <tr><th>Person</th><th className="num">Meals</th><th className="num">{settled ? 'Charged' : 'Estimate'}</th><th className="num">Deposit left</th></tr>
               </thead>
@@ -111,7 +116,7 @@ function DayForm({ date, sectionId, people, days, done }: DayProps) {
     event.preventDefault()
     // Empty means nobody counted this person, unless a count was saved before.
     const rows = people
-      .map((p) => ({ person_id: p.id, name: p.name, text: (counts[p.id] ?? '').trim() }))
+      .map((p) => ({ person_id: p.id, name: p.name, text: latinDigits((counts[p.id] ?? '').trim()) }))
       .filter((r) => r.text || days.some((d) => d.person_id === r.person_id))
     const bad = rows.find((r) => r.text && !/^\d{1,2}(\.\d)?$/.test(r.text))
     if (bad) return refuse(`${bad.name}: enter meals such as 1, 2 or 0.5`)
@@ -121,13 +126,13 @@ function DayForm({ date, sectionId, people, days, done }: DayProps) {
       p_section_id: sectionId,
       p_rows: rows.map((r) => ({ person_id: r.person_id, meals: Number(r.text || 0) })),
     }
-    if (await run(args, () => db().rpc('save_meals', args), `Saved meals for ${date}`)) await done()
+    if (await run(args, () => db().rpc('save_meals', args), `Saved meals for ${showDate(date)}`)) await done()
   }
 
-  if (!people.length) return <p>Add people with the type "staff", "director" or "partner" in Setup first.</p>
+  if (!people.length) return <p>First add <a href={link('people')}>people</a> with the type "staff", "director" or "partner".</p>
   return (
     <form onSubmit={submit} className="narrow">
-      <h2>Meals on {date}</h2>
+      <h2>Meals on {showDate(date)}</h2>
       {people.map((p) => (
         <label key={p.id} className="row">
           {p.name}
@@ -153,7 +158,7 @@ function SettleForm({ month, done }: { month: MealMonth; done: () => Promise<voi
 
   return (
     <form onSubmit={submit} className="narrow">
-      <h2>Settle {month.month.slice(0, 7)}</h2>
+      <h2>Settle {showMonth(month.month)}</h2>
       <small>Takes each person's share of the bazar from their deposit and locks the month's meals.</small>
       <label>
         Company pays (৳, empty for nothing)

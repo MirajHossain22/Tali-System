@@ -1,12 +1,15 @@
 import { type FormEvent, useState } from 'react'
-import { addMonths, monthEnd } from '../lib/dates'
-import { Choose, nameOf, Result } from '../lib/fields'
+import { addMonths, monthEnd, showMonth } from '../lib/dates'
+import { Choose, nameOf, Problem, Result } from '../lib/fields'
 import { formatTaka, parseTaka, today } from '../lib/money'
+import { useRemembered } from '../lib/remember'
+import { link } from '../lib/route'
 import { cancelEntry, useSave } from '../lib/save'
 import { errorText, fetchAll } from '../lib/supabase'
 import type { Master, PersonBalance, Slip } from '../lib/types'
 import { useLoad } from '../lib/useLoad'
 import PayForm from './PayForm'
+import SalarySheet from './SalarySheet'
 
 const PARTS = ['basic', 'bonus', 'incentive', 'advance'] as const
 type Part = (typeof PARTS)[number]
@@ -17,7 +20,7 @@ const LABELS: Record<Part, string> = {
 export default function Salary({ master }: { master: Master }) {
   const sections = master.sections.filter((s) => s.active)
   const [month, setMonth] = useState(today().slice(0, 7))
-  const [sectionId, setSectionId] = useState(sections.length === 1 ? sections[0].id : '')
+  const [sectionId, setSectionId] = useRemembered('section', sections)
   const first = `${month}-01`
   const account = (code: string) => master.accounts.find((a) => a.code === code)!
 
@@ -50,7 +53,7 @@ export default function Salary({ master }: { master: Master }) {
       <summary>
         <strong>{nameOf(master.people, slip.person_id)}</strong>
         <span className="num">৳{formatTaka(slip.net)}</span>
-        <small>{slip.month.slice(0, 7)} · {slip.unpaid === 0 ? 'Paid' : `To pay ৳${formatTaka(slip.unpaid)}`}</small>
+        <small>{showMonth(slip.month)} · {slip.unpaid === 0 ? 'Paid' : `To pay ৳${formatTaka(slip.unpaid)}`}</small>
       </summary>
       <table>
         <tbody>
@@ -86,22 +89,30 @@ export default function Salary({ master }: { master: Master }) {
     </details>
   )
 
-  const toPay = [...recorded, ...older].reduce((sum, s) => sum + s.unpaid, 0)
+  const unpaid = [...recorded, ...older].filter((s) => s.unpaid > 0)
+  const toPay = unpaid.reduce((sum, s) => sum + s.unpaid, 0)
   return (
     <section>
-      <div className="narrow fields">
+      <div className="filters no-print">
         <label>
           Month
           <input type="month" value={month} max={today().slice(0, 7)} onChange={(e) => setMonth(e.target.value)} required />
         </label>
         <Choose label="Section" value={sectionId} list={sections} set={setSectionId} />
       </div>
-      {error && <p role="alert" className="error">{error} <button onClick={load}>Retry</button></p>}
+      <Problem error={error} retry={load} />
       {!sectionId || !month ? <p>Choose a month and section.</p> : !data ? !error && <p>Loading…</p> : (
         <>
-          <p><strong>To pay: ৳{formatTaka(toPay)}</strong></p>
-          {recorded.map(slipCard)}
-          {older.length > 0 && <><h2>Unpaid from other months</h2>{older.map(slipCard)}</>}
+          <div className="no-print">
+            <p><strong>To pay: ৳{formatTaka(toPay)}</strong></p>
+            {recorded.map(slipCard)}
+            {older.length > 0 && <><h2>Unpaid from other months</h2>{older.map(slipCard)}</>}
+            {unpaid.length > 1 && (
+              <PayAll key={toPay} slips={unpaid} sectionId={sectionId} total={toPay} master={master} payable={account('2300').id} done={load} />
+            )}
+            {recorded.length > 0 && <p><button className="plain" onClick={() => window.print()}>Print salary sheet</button></p>}
+          </div>
+          {recorded.length > 0 && <SalarySheet month={month} section={nameOf(sections, sectionId)} slips={recorded} master={master} />}
           {missing.length > 0 && (
             <Sheet
               key={`${month}${sectionId}${missing.map((p) => p.id).join()}`}
@@ -116,10 +127,54 @@ export default function Salary({ master }: { master: Master }) {
               done={load}
             />
           )}
-          {missing.length === 0 && recorded.length === 0 && <p>Add people with the type "staff" or "director" in Setup first.</p>}
+          {missing.length === 0 && recorded.length === 0 && <p>First add <a href={link('people')}>people</a> with the type "staff" or "director".</p>}
         </>
       )}
     </section>
+  )
+}
+
+type PayAllProps = { slips: Slip[]; sectionId: string; total: number; master: Master; payable: string; done: () => Promise<void> }
+
+/** Pays everybody in the list with one entry. */
+function PayAll({ slips, sectionId, total, master, payable, done }: PayAllProps) {
+  const money = master.accounts.filter((a) => a.active && a.is_money)
+  const [date, setDate] = useState(today)
+  const [moneyId, setMoneyId] = useRemembered('money', money)
+  const { busy, result, save } = useSave()
+  const people = [...new Set(slips.map((s) => s.person_id))]
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (!window.confirm(`Pay ৳${formatTaka(total)} to ${people.length} people from ${nameOf(money, moneyId)}?`)) return
+    const saved = await save(
+      'post_entry',
+      {
+        p_entry_date: date,
+        p_section_id: sectionId,
+        p_memo: `Salary paid: ${people.map((id) => nameOf(master.people, id)).join(', ')}`.slice(0, 200),
+        p_lines: [
+          ...people.map((id) => ({
+            account_id: payable, person_id: id, amount: slips.filter((s) => s.person_id === id).reduce((sum, s) => sum + s.unpaid, 0),
+          })),
+          { account_id: moneyId, person_id: null, amount: -total },
+        ],
+      },
+      `Paid ৳${formatTaka(total)}`,
+    )
+    if (saved) await done()
+  }
+
+  return (
+    <details className="card">
+      <summary>Pay all {people.length} people at once: ৳{formatTaka(total)}</summary>
+      <form onSubmit={submit} className="narrow">
+        <label>Payment date<input type="date" value={date} max={today()} onChange={(e) => setDate(e.target.value)} required /></label>
+        <Choose label="Pay from" value={moneyId} list={money} set={setMoneyId} />
+        <Result result={result} />
+        <button disabled={busy}>{busy ? 'Saving…' : `Pay ৳${formatTaka(total)}`}</button>
+      </form>
+    </details>
   )
 }
 
@@ -164,8 +219,8 @@ function Sheet({ month, sectionId, people, done }: SheetProps) {
   }
 
   return (
-    <form onSubmit={submit} className="narrow">
-      <h2>Record salary for {month}</h2>
+    <form onSubmit={submit} className="narrow no-print">
+      <h2>Record salary for {showMonth(month)}</h2>
       <small>Leave a person empty to skip them. This records what they earned; pay it afterwards from the list.</small>
       <label>
         Entry date

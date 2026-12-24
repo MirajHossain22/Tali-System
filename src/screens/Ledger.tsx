@@ -1,40 +1,36 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { nameOf } from '../lib/fields'
-import { formatTaka } from '../lib/money'
+import { useEffect, useState } from 'react'
+import { showDate } from '../lib/dates'
+import { Choose, nameOf, Problem } from '../lib/fields'
+import { formatTaka, latinDigits } from '../lib/money'
 import { cancelEntry } from '../lib/save'
 import { errorText, fetchLatest } from '../lib/supabase'
 import type { LedgerRow, Master } from '../lib/types'
+import { useLoad } from '../lib/useLoad'
 
 const PAGE = 50
 
 export default function Ledger({ master }: { master: Master }) {
-  const [rows, setRows] = useState<LedgerRow[]>([])
+  const [typed, setTyped] = useState('')
+  const [text, setText] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
   const [sectionId, setSectionId] = useState('')
   const [limit, setLimit] = useState(PAGE)
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
 
-  const latest = useRef(0)
-
-  const load = useCallback(async () => {
-    const run = ++latest.current
-    setLoading(true)
-    try {
-      const found = await fetchLatest<LedgerRow>('ledger', limit, sectionId)
-      if (run !== latest.current) return // a newer filter has taken over
-      setRows(found)
-      setError('')
-    } catch (e) {
-      if (run !== latest.current) return
-      setRows([])
-      setError(errorText(e))
-    }
-    setLoading(false)
-  }, [sectionId, limit])
-
+  // Search a moment after the last key, not at every key.
   useEffect(() => {
-    void load()
-  }, [load])
+    const timer = setTimeout(() => setText(latinDigits(typed.trim())), 300)
+    return () => clearTimeout(timer)
+  }, [typed])
+
+  const { data: rows, error, load, setError } = useLoad(
+    () => fetchLatest<LedgerRow>('ledger', limit, (q) => {
+      if (sectionId) q = q.eq('section_id', sectionId)
+      if (from) q = q.gte('entry_date', from)
+      if (to) q = q.lte('entry_date', to)
+      if (/^#?\d+$/.test(text)) return q.eq('entry_no', Number(text.replace('#', '')))
+      return text ? q.ilike('memo', `%${text.replace(/[\\%_*]/g, '\\$&')}%`) : q
+    }), [text, from, to, sectionId], limit)
 
   async function cancel(row: LedgerRow) {
     try {
@@ -44,17 +40,19 @@ export default function Ledger({ master }: { master: Master }) {
     }
   }
 
+  const filtered = Boolean(text || from || to || sectionId)
   return (
     <section>
-      <label className="narrow">
-        Section
-        <select value={sectionId} onChange={(e) => setSectionId(e.target.value)}>
-          <option value="">All sections</option>
-          {master.sections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-        </select>
-      </label>
-      {error && <p role="alert" className="error">{error} <button onClick={load}>Retry</button></p>}
-      <div className="scroll">
+      <div className="filters no-print">
+        <label>Description or entry number<input type="search" value={typed} onChange={(e) => setTyped(e.target.value)} /></label>
+        <label>From<input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label>To<input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <Choose label="Section" value={sectionId} list={master.sections} set={setSectionId} all="All sections" />
+      </div>
+      <Problem error={error} retry={load} />
+      {!rows && !error && <p>Loading…</p>}
+      {rows?.length === 0 && <p>{filtered ? 'Nothing found.' : 'No entries yet.'}</p>}
+      {rows && rows.length > 0 && (
         <table>
           <thead>
             <tr><th>No. / Date</th><th>Details</th><th className="num">Amount (৳)</th></tr>
@@ -65,13 +63,14 @@ export default function Ledger({ master }: { master: Master }) {
               const total = row.lines.reduce((sum, l) => sum + Math.max(l.amount, 0), 0)
               return (
                 <tr key={row.id} className={void_ ? 'void' : undefined}>
-                  <td>#{row.entry_no}<br /><small>{row.entry_date}</small></td>
+                  <td className="date">#{row.entry_no}<br /><small>{showDate(row.entry_date)}</small></td>
                   <td>
                     <strong>{row.memo}</strong>
                     {row.lines.map((l, i) => (
                       <div key={i}>
                         {l.amount > 0 ? 'To' : 'From'} {nameOf(master.accounts, l.account_id)}
                         {l.person_id && ` — ${nameOf(master.people, l.person_id)}`}
+                        {row.lines.length > 2 && ` ৳${formatTaka(Math.abs(l.amount))}`}
                       </div>
                     ))}
                     <small>
@@ -89,11 +88,8 @@ export default function Ledger({ master }: { master: Master }) {
             })}
           </tbody>
         </table>
-      </div>
-      {loading ? <p>Loading…</p> : rows.length === 0 && <p>No entries yet.</p>}
-      {!loading && rows.length === limit && (
-        <button onClick={() => setLimit(limit + PAGE)}>Show older</button>
       )}
+      {rows?.length === limit && <button onClick={() => setLimit(limit + PAGE)}>Show older</button>}
     </section>
   )
 }

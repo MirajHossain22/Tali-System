@@ -13,3 +13,12 @@ export function addMonths(date: string, count: number) {
 export const monthStart = (date: string) => `${date.slice(0, 7)}-01`
 
 export const monthEnd = (date: string) => addMonths(`${date.slice(0, 7)}-31`, 0)
+
+const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+const month = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric', timeZone: 'UTC' })
+
+/** 25 Dec 2026. A date field that is being typed in can be empty. */
+export const showDate = (date: string) => (date ? day.format(new Date(`${date}T00:00:00Z`)) : '')
+
+/** December 2026, from any date in that month. */
+export const showMonth = (date: string) => (date ? month.format(new Date(`${date.slice(0, 7)}-01T00:00:00Z`)) : '')

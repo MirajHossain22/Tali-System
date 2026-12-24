@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js'
 import type { AccountTotal } from './types'
 
 const url = import.meta.env.VITE_SUPABASE_URL
-const key = import.meta.env.VITE_SUPABASE_ANON_KEY
+const key = import.meta.env.VITE_SUPABASE_ANON_KEY // the publishable key; the database rules protect the data
 
 /** null until .env is filled in; App shows setup help instead of a blank page. */
 export const supabase = url && key ? createClient(url, key) : null
@@ -13,7 +13,7 @@ export const db = () => {
 }
 
 const select = (table: string) => db().from(table).select('*')
-type Query = ReturnType<typeof select>
+export type Query = ReturnType<typeof select>
 
 /**
  * The API returns a limited number of rows per request. Read every page so a
@@ -31,14 +31,13 @@ export async function fetchAll<T>(table: string, order: string[], filter = (q: Q
   }
 }
 
-/** The newest `limit` rows of a view with entry_no and section_id. An empty sectionId means all sections. */
-export async function fetchLatest<T extends { entry_no: number }>(table: string, limit: number, sectionId: string): Promise<T[]> {
+/** The newest `limit` rows of a view that has entry_no. */
+export async function fetchLatest<T extends { entry_no: number }>(table: string, limit: number, filter = (q: Query) => q): Promise<T[]> {
   const rows: T[] = []
   while (rows.length < limit) {
-    let query = select(table).order('entry_no', { ascending: false }).limit(limit - rows.length)
-    if (sectionId) query = query.eq('section_id', sectionId)
+    let query = filter(select(table))
     if (rows.length) query = query.lt('entry_no', rows[rows.length - 1].entry_no)
-    const { data, error } = await query
+    const { data, error } = await query.order('entry_no', { ascending: false }).limit(limit - rows.length)
     if (error) throw error
     if (!data.length) break
     rows.push(...(data as T[]))
@@ -53,5 +52,9 @@ export async function fetchTotals(from: string, to: string, sectionId: string | 
   return data as AccountTotal[]
 }
 
-export const errorText = (error: unknown) =>
-  error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error)
+export function errorText(error: unknown) {
+  const text = error && typeof error === 'object' && 'message' in error ? String(error.message) : String(error)
+  if (/failed to fetch|networkerror|load failed/i.test(text)) return 'No connection to the server'
+  if (/duplicate key.*_name_key/.test(text)) return 'This name is already used'
+  return text
+}

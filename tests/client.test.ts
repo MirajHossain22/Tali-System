@@ -1,10 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { buildLines, ENTRY_KINDS } from '../src/lib/entries'
+import { axisTicks } from '../src/lib/chart'
+import { buildLines, byHand, ENTRY_KINDS } from '../src/lib/entries'
+import { loginEmail, loginName, newPassword } from '../src/lib/users'
 import { itemAmount, parseQuantity } from '../src/lib/bills'
 import { toCsv } from '../src/lib/csv'
-import { addMonths, monthEnd } from '../src/lib/dates'
+import { addMonths, monthEnd, showDate, showMonth } from '../src/lib/dates'
 import { splitAmount } from '../src/lib/share'
-import { formatTaka, parseTaka, today } from '../src/lib/money'
+import { formatTaka, parseTaka, shortTaka, today } from '../src/lib/money'
 import type { Account } from '../src/lib/types'
 
 describe('parseTaka', () => {
@@ -82,4 +84,37 @@ describe('entries', () => {
   })
 
   it('gives today as YYYY-MM-DD', () => expect(today()).toMatch(/^\d{4}-\d{2}-\d{2}$/))
+})
+
+describe('logins', () => {
+  it('turns a short name into an address and back', () => {
+    expect(loginEmail(' Rahim ')).toBe('rahim@tali.internal')
+    expect(loginName('rahim@tali.internal')).toBe('rahim')
+    expect(loginEmail('A@b.com')).toBe('a@b.com')
+    expect(loginName('a@b.com')).toBe('a@b.com')
+  })
+  it('makes long passwords that differ', () => {
+    expect(newPassword()).toMatch(/^[a-z2-9]{4}-[a-z2-9]{4}-[a-z2-9]{4}$/)
+    expect(newPassword()).not.toBe(newPassword())
+  })
+})
+
+describe('display', () => {
+  it('writes dates, months and short amounts', () => {
+    expect(showDate('2026-02-01')).toBe('1 Feb 2026')
+    expect(showDate('')).toBe('')
+    expect(showMonth('2026-12-31')).toBe('December 2026')
+    expect([shortTaka(0), shortTaka(1_250_000), shortTaka(35_000_000), shortTaka(1_200_000_000)]).toEqual(['0', '12.5 k', '3.5 lakh', '1.2 crore'])
+  })
+  it('reads Bangla digits', () => expect(parseTaka('১,২৫০.৫০')).toBe(125_050))
+  it.each([0, 1, 99, 100, 101, 2_157_333, 999_999_999])('gives an axis that holds %d', (max) => {
+    const ticks = axisTicks(max)
+    expect(ticks[ticks.length - 1]).toBeGreaterThanOrEqual(max)
+    expect(ticks.length).toBeLessThanOrEqual(6)
+  })
+  it('keeps automatic cost accounts out of the expense list', () => {
+    const cost = { id: '1', code: '5010', name: 'Cost of Goods Sold', type: 'expense', is_money: false, requires_person: false, person_kind: null, active: true } as const
+    expect(byHand(cost)).toBe(false)
+    expect(byHand({ ...cost, code: '5600' })).toBe(true)
+  })
 })

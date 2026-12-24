@@ -3,7 +3,9 @@ import { db, errorText } from './supabase'
 
 export type SaveResult = { ok: boolean; text: string }
 
-type Rpc = 'post_entry' | 'create_bill' | 'pay_bill' | 'create_salary_sheet' | 'settle_meals'
+type Rpc =
+  | 'post_entry' | 'create_bill' | 'pay_bill' | 'create_sale' | 'receive_payment' | 'record_stock_count'
+  | 'create_salary_sheet' | 'settle_meals'
 
 /** Sends one money record to the database, safely: a double click or a retry never saves twice. */
 export function useSave() {

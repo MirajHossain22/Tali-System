@@ -1,8 +1,10 @@
 import { type FormEvent, useState } from 'react'
 import { parseQuantity } from '../lib/bills'
 import { downloadCsv, takaCell } from '../lib/csv'
-import { Choose, nameOf, Result } from '../lib/fields'
+import { showDate } from '../lib/dates'
+import { Choose, nameOf, Problem, Result } from '../lib/fields'
 import { formatTaka, parseTaka, today } from '../lib/money'
+import { useRemembered } from '../lib/remember'
 import { useSave } from '../lib/save'
 import { db, errorText, fetchAll } from '../lib/supabase'
 import type { Costing as Row, Master } from '../lib/types'
@@ -16,7 +18,8 @@ const EMPTY = { product: '', quantity: '1', purchase: '', transport: '', labour:
 const margin = (price: number, cost: number) => `${(((price - cost) / price) * 100).toFixed(1)}%`
 
 export default function Costing({ master }: { master: Master }) {
-  const [sectionId, setSectionId] = useState('')
+  const sections = master.sections.filter((s) => s.active)
+  const [sectionId, setSectionId] = useRemembered('section', sections)
   const [form, setForm] = useState(EMPTY)
   const { busy, result, run, refuse } = useSave()
   const { data, error, load, setError } = useLoad(
@@ -39,7 +42,7 @@ export default function Costing({ master }: { master: Master }) {
       section_id: sectionId,
       costing_date: today(),
       product: form.product.trim(),
-      quantity: form.quantity.trim(),
+      quantity: quantity / 1000,
       ...Object.fromEntries(COSTS.map((c) => [c, value(form[c])])),
       selling_price: price || null,
     }
@@ -66,6 +69,7 @@ export default function Costing({ master }: { master: Master }) {
       <input
         inputMode={key === 'product' ? undefined : 'decimal'}
         maxLength={100}
+        list={key === 'product' ? 'products' : undefined}
         value={form[key]}
         onChange={(e) => setForm({ ...form, [key]: e.target.value })}
         required={required}
@@ -77,8 +81,9 @@ export default function Costing({ master }: { master: Master }) {
     <section>
       <form onSubmit={submit} className="narrow">
         <small>Enter the total cost of the whole lot. This is a calculation; it does not change the accounts.</small>
-        <Choose label="Section" value={sectionId} list={master.sections.filter((s) => s.active)} set={setSectionId} />
+        <Choose label="Section" value={sectionId} list={sections} set={setSectionId} />
         {field('product', 'Product', true)}
+        <datalist id="products">{master.products.filter((p) => p.active).map((p) => <option key={p.id} value={p.name} />)}</datalist>
         <div className="pair">
           {field('quantity', 'Quantity in the lot', true)}
           {COSTS.map((c) => field(c, `${LABELS[c]} (৳)`))}
@@ -92,11 +97,11 @@ export default function Costing({ master }: { master: Master }) {
         <button disabled={busy}>{busy ? 'Saving…' : 'Save costing'}</button>
       </form>
 
-      {error && <p role="alert" className="error">{error} <button onClick={load}>Retry</button></p>}
+      <Problem error={error} retry={load} />
       {data && data.length > 0 && (
         <>
-          <h2>Products</h2>
-          <button className="no-print" onClick={() => downloadCsv('Product costing', [
+          <h2>Saved costings</h2>
+          <button className="plain no-print" onClick={() => downloadCsv('Product costing', [
             ['Product', 'Section', 'Date', 'Quantity', ...COSTS.map((c) => LABELS[c]), 'Total cost', 'Cost of one', 'Selling price', 'Profit on one'],
             ...data.map((r) => [r.product, nameOf(master.sections, r.section_id), r.costing_date, r.quantity,
               ...COSTS.map((c) => takaCell(r[c])), takaCell(r.total_cost), takaCell(r.unit_cost),
@@ -109,7 +114,7 @@ export default function Costing({ master }: { master: Master }) {
                 <tr key={r.id}>
                   <td>
                     <strong>{r.product}</strong><br />
-                    <small>{r.costing_date} · {r.quantity} for ৳{formatTaka(r.total_cost)} · {nameOf(master.sections, r.section_id)}</small>
+                    <small>{showDate(r.costing_date)} · {r.quantity} for ৳{formatTaka(r.total_cost)} · {nameOf(master.sections, r.section_id)}</small>
                   </td>
                   <td className="num">{formatTaka(r.unit_cost)}</td>
                   <td className="num">

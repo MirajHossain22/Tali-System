@@ -1,137 +1,120 @@
 import { type FormEvent, useState } from 'react'
+import { Result } from '../lib/fields'
+import { link } from '../lib/route'
+import type { SaveResult } from '../lib/save'
 import { db, errorText } from '../lib/supabase'
-import { type Master, PERSON_KINDS } from '../lib/types'
+import type { Master } from '../lib/types'
 
 type Props = { master: Master; isOwner: boolean; reload: () => Promise<void> }
+type Row = { id: string; name: string; active: boolean }
 
 export default function Setup({ master, isOwner, reload }: Props) {
-  const [error, setError] = useState('')
+  const [result, setResult] = useState<SaveResult>()
   const [busy, setBusy] = useState(false)
+  const { company } = master
 
-  async function save(action: () => PromiseLike<{ error: unknown }>, form?: HTMLFormElement) {
+  async function save(action: () => PromiseLike<{ error: unknown }>, done: string, form?: HTMLFormElement) {
     setBusy(true)
-    setError('')
     try {
       const { error } = await action()
       if (error) throw error
       form?.reset()
       await reload()
+      setResult({ ok: true, text: done })
     } catch (e) {
-      setError(errorText(e))
-    } finally {
-      setBusy(false)
+      setResult({ ok: false, text: errorText(e) })
     }
+    setBusy(false)
   }
-
   const submit = (handler: (data: FormData, form: HTMLFormElement) => void) => (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     handler(new FormData(event.currentTarget), event.currentTarget)
   }
+  const text = (data: FormData, name: string) => String(data.get(name) ?? '').trim()
 
-  const toggle = (table: 'sections' | 'people' | 'accounts', row: { id: string; active: boolean }) => (
-    <button className="plain" disabled={busy} onClick={() => save(() => db().from(table).update({ active: !row.active }).eq('id', row.id))}>
-      {row.active ? 'Deactivate' : 'Activate'}
-    </button>
-  )
-
-  /** Next free code: money accounts use 10xx, expense categories 52xx. */
-  const nextCode = (from: number, to: number) => {
+  /** Next free code in a range, so new accounts sort beside similar ones. */
+  function nextCode(from: number, to: number) {
     const used = master.accounts.map((a) => Number(a.code)).filter((c) => c >= from && c <= to)
     return String(Math.max(from - 1, ...used) + 1)
   }
 
+  function rename(table: 'sections' | 'accounts', row: Row) {
+    const name = window.prompt('New name:', row.name)?.trim()
+    if (name && name !== row.name) void save(() => db().from(table).update({ name }).eq('id', row.id), `Renamed to ${name}`)
+  }
+  const toggle = (table: 'sections' | 'accounts', row: Row) =>
+    save(() => db().from(table).update({ active: !row.active }).eq('id', row.id), `${row.name} is ${row.active ? 'off' : 'on'}`)
+
+  const list = (table: 'sections' | 'accounts', rows: Row[]) => (
+    <ul className="plain-list">
+      {rows.map((row) => (
+        <li key={row.id} className={row.active ? undefined : 'void'}>
+          <span>{row.name}</span>
+          <span className="chips">
+            <button className="plain" disabled={busy} onClick={() => rename(table, row)}>Rename</button>
+            <button className="plain" disabled={busy} onClick={() => toggle(table, row)}>{row.active ? 'Switch off' : 'Switch on'}</button>
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+
+  if (!isOwner) return <p>Only the owner can change the company, sections and accounts. Add and edit people under <a href={link('people')}>People</a>.</p>
   return (
     <section>
-      {error && <p role="alert" className="error">{error}</p>}
-
-      <h2>People</h2>
+      <div aria-live="polite"><Result result={result} /></div>
+      <h2>Company</h2>
       <form
         className="narrow"
-        onSubmit={submit((data, form) => {
-          const kinds = data.getAll('kinds').map(String)
-          if (!kinds.length) return setError('Choose at least one type for this person')
-          void save(() => db().from('people').insert({
-            name: String(data.get('name')).trim(),
-            phone: String(data.get('phone')).trim() || null,
-            kinds,
-          }), form)
-        })}
-      >
-        <label>Name<input name="name" required /></label>
-        <label>Phone<input name="phone" type="tel" /></label>
-        <fieldset>
-          <legend>Type (one person can have several)</legend>
-          {PERSON_KINDS.map((k) => (
-            <label key={k} className="check"><input type="checkbox" name="kinds" value={k} />{k}</label>
-          ))}
-        </fieldset>
-        <button disabled={busy}>Add person</button>
-      </form>
-      <ul>
-        {master.people.map((p) => (
-          <li key={p.id} className={p.active ? undefined : 'void'}>
-            {p.name} <small>{p.kinds.join(', ')}{p.phone && ` · ${p.phone}`}</small> {toggle('people', p)}
-          </li>
+        onSubmit={submit((data) => save(
+          () => db().from('company').update({ name: text(data, 'name'), address: text(data, 'address') || null, phone: text(data, 'phone') || null }).eq('id', true),
+          'Company details saved',
         ))}
-      </ul>
+      >
+        <small>Printed at the top of invoices, salary sheets and reports.</small>
+        <label>Name<input name="name" defaultValue={company.name} maxLength={100} required /></label>
+        <label>Address<input name="address" defaultValue={company.address ?? ''} maxLength={200} /></label>
+        <label>Phone<input name="phone" type="tel" defaultValue={company.phone ?? ''} maxLength={50} /></label>
+        <button disabled={busy}>Save company</button>
+      </form>
 
-      {isOwner && (
-        <>
-          <h2>Sections</h2>
-          <form
-            className="narrow"
-            onSubmit={submit((data, form) => void save(() => db().from('sections').insert({ name: String(data.get('name')).trim() }), form))}
-          >
-            <label>Name<input name="name" required /></label>
-            <button disabled={busy}>Add section</button>
-          </form>
-          <ul>
-            {master.sections.map((s) => (
-              <li key={s.id} className={s.active ? undefined : 'void'}>
-                <input
-                  aria-label="Section name"
-                  defaultValue={s.name}
-                  onBlur={(e) => {
-                    const name = e.target.value.trim()
-                    if (name && name !== s.name) void save(() => db().from('sections').update({ name }).eq('id', s.id))
-                  }}
-                /> {toggle('sections', s)}
-              </li>
-            ))}
-          </ul>
+      <h2>Sections</h2>
+      <p><small>Each part of the company with its own money, stock and profit. Switch one off when it closes; its records stay.</small></p>
+      {list('sections', master.sections)}
+      <form className="narrow" onSubmit={submit((data, form) => save(() => db().from('sections').insert({ name: text(data, 'name') }), 'Section added', form))}>
+        <label>New section<input name="name" maxLength={100} required /></label>
+        <button disabled={busy}>Add section</button>
+      </form>
 
-          <h2>Accounts and expense categories</h2>
-          <form
-            className="narrow"
-            onSubmit={submit((data, form) => {
-              const money = data.get('group') === 'money'
-              void save(() => db().from('accounts').insert({
-                name: String(data.get('name')).trim(),
-                code: money ? nextCode(1000, 1099) : nextCode(5200, 5299),
-                type: money ? 'asset' : 'expense',
-                is_money: money,
-              }), form)
-            })}
-          >
-            <label>Name<input name="name" required /></label>
-            <label>
-              Kind
-              <select name="group">
-                <option value="expense">Expense category</option>
-                <option value="money">Cash, bank or mobile wallet</option>
-              </select>
-            </label>
-            <button disabled={busy}>Add account</button>
-          </form>
-          <ul>
-            {master.accounts.map((a) => (
-              <li key={a.id} className={a.active ? undefined : 'void'}>
-                {a.name} <small>{a.is_money ? 'money' : a.type}</small> {toggle('accounts', a)}
-              </li>
-            ))}
-          </ul>
-        </>
-      )}
+      <h2>Money accounts</h2>
+      <p><small>Every place money is kept: a cash box, bank account, bKash or Nagad number.</small></p>
+      {list('accounts', master.accounts.filter((a) => a.is_money))}
+      <form
+        className="narrow"
+        onSubmit={submit((data, form) => save(
+          () => db().from('accounts').insert({ code: nextCode(1000, 1099), name: text(data, 'name'), type: 'asset', is_money: true }), 'Account added', form))}
+      >
+        <label>New money account<input name="name" maxLength={100} required /></label>
+        <button disabled={busy}>Add money account</button>
+      </form>
+
+      <h2>Office expense categories</h2>
+      <p><small>Shown on Daily expense and on bills.</small></p>
+      {list('accounts', master.accounts.filter((a) => a.code >= '5200' && a.code <= '5299'))}
+      <form
+        className="narrow"
+        onSubmit={submit((data, form) => save(
+          () => db().from('accounts').insert({ code: nextCode(5200, 5299), name: text(data, 'name'), type: 'expense', is_money: false }), 'Category added', form))}
+      >
+        <label>New category<input name="name" maxLength={100} required /></label>
+        <button disabled={busy}>Add category</button>
+      </form>
+
+      <h2>All other accounts</h2>
+      <details>
+        <summary>Show</summary>
+        {list('accounts', master.accounts.filter((a) => !a.is_money && !(a.code >= '5200' && a.code <= '5299')))}
+      </details>
     </section>
   )
 }

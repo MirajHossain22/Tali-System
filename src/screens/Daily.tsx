@@ -1,15 +1,12 @@
-import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react'
-import { Choose, nameOf, Result } from '../lib/fields'
+import { type FormEvent, useState } from 'react'
+import { monthEnd, monthStart, showDate, showMonth } from '../lib/dates'
+import { Choose, nameOf, Problem, Result } from '../lib/fields'
 import { formatTaka, parseTaka, today } from '../lib/money'
+import { useRemembered } from '../lib/remember'
 import { cancelEntry, useSave } from '../lib/save'
 import { errorText, fetchAll } from '../lib/supabase'
 import type { ExpenseDay, LedgerRow, Master } from '../lib/types'
-
-/** First day of the month after the one `date` is in. */
-function nextMonth(date: string) {
-  const [year, month] = date.split('-').map(Number)
-  return month === 12 ? `${year + 1}-01-01` : `${year}-${String(month + 1).padStart(2, '0')}-01`
-}
+import { useLoad } from '../lib/useLoad'
 
 export default function Daily({ master }: { master: Master }) {
   const sections = master.sections.filter((s) => s.active)
@@ -18,39 +15,22 @@ export default function Daily({ master }: { master: Master }) {
   const office = master.accounts.filter((a) => a.code >= '5200' && a.code <= '5299')
 
   const [date, setDate] = useState(today)
-  const [sectionId, setSectionId] = useState('')
-  const [moneyId, setMoneyId] = useState('')
+  const [sectionId, setSectionId] = useRemembered('section', sections)
+  const [moneyId, setMoneyId] = useRemembered('money', moneyAccounts)
   const [categoryId, setCategoryId] = useState('')
   const [amount, setAmount] = useState('')
   const [note, setNote] = useState('')
   const { busy, result, save, refuse } = useSave()
 
-  const [data, setData] = useState<{ rows: LedgerRow[]; days: ExpenseDay[] }>()
-  const [error, setError] = useState('')
-  const latest = useRef(0)
-
-  const load = useCallback(async () => {
-    const run = ++latest.current
+  const { data, error, load, setError } = useLoad(async () => {
     if (!date) return
-    try {
-      const [rows, days] = await Promise.all([
-        fetchAll<LedgerRow>('ledger', ['entry_no'], (q) => q.eq('entry_date', date)),
-        fetchAll<ExpenseDay>('office_expense_days', ['entry_date', 'section_id'], (q) =>
-          q.gte('entry_date', `${date.slice(0, 7)}-01`).lt('entry_date', nextMonth(date))),
-      ])
-      if (run !== latest.current) return // a newer date has taken over
-      setData({ rows, days })
-      setError('')
-    } catch (e) {
-      if (run !== latest.current) return
-      setData(undefined)
-      setError(errorText(e))
-    }
+    const [rows, days] = await Promise.all([
+      fetchAll<LedgerRow>('ledger', ['entry_no'], (q) => q.eq('entry_date', date)),
+      fetchAll<ExpenseDay>('office_expense_days', ['entry_date', 'section_id'], (q) =>
+        q.gte('entry_date', monthStart(date)).lte('entry_date', monthEnd(date))),
+    ])
+    return { rows, days }
   }, [date])
-
-  useEffect(() => {
-    void load()
-  }, [load])
 
   async function submit(event: FormEvent) {
     event.preventDefault()
@@ -124,10 +104,10 @@ export default function Daily({ master }: { master: Master }) {
         <button disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
       </form>
 
-      {error && <p role="alert" className="error">{error} <button onClick={load}>Retry</button></p>}
+      <Problem error={error} retry={load} />
       {data && date && (
         <>
-          <h2>{date}: ৳{formatTaka(totals.get(date) ?? 0)}</h2>
+          <h2>{showDate(date)}: ৳{formatTaka(totals.get(date) ?? 0)}</h2>
           {spent.length === 0 ? <p>No office expenses on this day.</p> : (
             <table>
               <thead><tr><th>Details</th><th className="num">Amount (৳)</th></tr></thead>
@@ -150,13 +130,13 @@ export default function Daily({ master }: { master: Master }) {
               </tbody>
             </table>
           )}
-          <h2>Month {date.slice(0, 7)}: ৳{formatTaka(month.reduce((sum, [, total]) => sum + total, 0))}</h2>
+          <h2>{showMonth(date)}: ৳{formatTaka(month.reduce((sum, [, total]) => sum + total, 0))}</h2>
           <table>
             <thead><tr><th>Day</th><th className="num">Total (৳)</th></tr></thead>
             <tbody>
               {month.map(([day, total]) => (
                 <tr key={day}>
-                  <td><button className="plain" onClick={() => setDate(day)}>{day}</button></td>
+                  <td><button className="plain" onClick={() => setDate(day)}>{showDate(day)}</button></td>
                   <td className="num">{formatTaka(total)}</td>
                 </tr>
               ))}

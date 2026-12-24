@@ -1,8 +1,9 @@
 import { type FormEvent, useState } from 'react'
 import { parseQuantity } from '../lib/bills'
-import { addMonths, monthEnd, monthStart } from '../lib/dates'
+import { addMonths, monthEnd, monthStart, showDate } from '../lib/dates'
 import { Choose, Result } from '../lib/fields'
 import { formatTaka, parseTaka, today } from '../lib/money'
+import { link } from '../lib/route'
 import { useSave } from '../lib/save'
 import { splitAmount } from '../lib/share'
 import { fetchAll, fetchTotals } from '../lib/supabase'
@@ -60,7 +61,7 @@ export default function ProfitShare({ master }: { master: Master }) {
       {
         p_entry_date: date,
         p_section_id: sectionId,
-        p_memo: `Profit share ${from} to ${to}`,
+        p_memo: `Profit share ${showDate(from)} to ${showDate(to)}`,
         p_lines: [
           { account_id: account('3200').id, person_id: null, amount: total },
           ...partners.flatMap((p, i) => (amounts[i] ? [{ account_id: account('2200').id, person_id: p.id, amount: -amounts[i] }] : [])),
@@ -98,7 +99,7 @@ export default function ProfitShare({ master }: { master: Master }) {
           Amount to share (৳)
           <input inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} required />
         </label>
-        {partners.length === 0 && <p>Add people with the type "partner" in Setup first.</p>}
+        {partners.length === 0 && <p>First add <a href={link('people')}>people</a> with the type "partner".</p>}
         {data && partners.length > 0 && (
           <fieldset>
             <legend>Shares (percent or parts)</legend>

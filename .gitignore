@@ -7,3 +7,5 @@ dev-dist/
 supabase/.temp/
 supabase/.branches/
 backup*.sql
+.test-stack/
+backups/

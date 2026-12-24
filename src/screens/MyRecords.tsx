@@ -1,3 +1,5 @@
+import { showMonth } from '../lib/dates'
+import { Problem } from '../lib/fields'
 import { formatTaka } from '../lib/money'
 import { db } from '../lib/supabase'
 import type { Summary } from '../lib/types'
@@ -11,7 +13,7 @@ export default function MyRecords() {
     return data as Summary
   }, [])
 
-  if (error) return <p role="alert" className="error">{error} <button onClick={load}>Retry</button></p>
+  if (error) return <Problem error={error} retry={load} />
   if (!data) return <p>Loading…</p>
   return (
     <section>
@@ -24,7 +26,7 @@ export default function MyRecords() {
             {data.salary.map((s) => (
               <tr key={s.month + s.section}>
                 <td>
-                  {s.month.slice(0, 7)}<br />
+                  {showMonth(s.month)}<br />
                   <small>
                     {s.section} · salary {formatTaka(s.basic)}
                     {s.bonus > 0 && ` · bonus ${formatTaka(s.bonus)}`}
@@ -47,7 +49,7 @@ export default function MyRecords() {
           <tbody>
             {data.meals.map((m) => (
               <tr key={m.month + m.section}>
-                <td>{m.month.slice(0, 7)}<br /><small>{m.section}</small></td>
+                <td>{showMonth(m.month)}<br /><small>{m.section}</small></td>
                 <td className="num">{m.meals}</td>
                 <td className="num">{m.charged === null ? 'Not settled' : formatTaka(m.charged)}</td>
               </tr>
